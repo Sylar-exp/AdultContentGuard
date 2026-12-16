@@ -3,25 +3,187 @@
 <head><meta charset="utf-8"><title>Adult Content Guard</title></head>
 <body>
 <div id="AdultContentGuardConfigPage" data-role="page" class="page type-interior">
-  <div data-role="content"><div class="content-primary">
-    <h2>Adult Content Guard 1.2</h2>
-    <p>The server plugin checks the episode and series metadata, and stores approvals per user and series.
-    Jellyfin Web must also be activated; see README.md in the source package.</p>
-    <h3>Detection settings</h3>
-    <p>Stop the server, edit the plugin configuration XML under the Jellyfin plugins/configurations directory,
-    then restart. Tag a series or episode <code>adult</code> to exercise the default rule.
-    Mature ratings may reflect language or violence rather than sexual content.</p>
-    <h3>Saved approvals</h3>
-    <p>Use the in-playback checkbox to skip subsequent warnings for the current account.
-    Each user can open their own Settings and select <strong>Content approvals</strong> below Playback
-    to list, revoke or clear their saved series. This is a personal settings entry, not an administrator-only page.
-    The new client JavaScript must be activated for the management interface to appear.</p>
-    <p>This is a confirmation reminder, not a parental-control restriction.
-    The API can be unavailable, and other clients may bypass it.</p>
-    <h3>Manual installation</h3>
-    <p>A repository-details error is expected until a configured repository manifest lists this plugin.
-    This dashboard page does not require publishing the plugin to a public repository.</p>
+  <div data-role="content"><div class="content-primary" style="max-width:760px">
+    <h2>Adult Content Guard</h2>
+    <p>Version 1.5.0.0 · Playback confirmation and per-user series approvals.</p>
+    <form id="acgAdminForm">
+      <fieldset id="acgAdminFields" disabled style="border:0;margin:0;padding:0">
+        <h3>Playback and detection</h3>
+        <p><label><input id="acgEnabled" type="checkbox"> Enable adult content confirmation</label></p>
+        <p><label><input id="acgRemember" type="checkbox"> Allow users to save approval for a series</label></p>
+        <p class="fieldDescription">Turning off remembered approvals does not delete them. They become usable again when re-enabled.</p>
+        <div class="inputContainer">
+          <label for="acgRatings">Content ratings (one per line)</label>
+          <textarea id="acgRatings" rows="4" style="display:block;width:100%;box-sizing:border-box;background:transparent;color:inherit;border:1px solid #888;border-radius:4px;padding:.65em;font:inherit"></textarea>
+          <div class="fieldDescription">Exact, case-insensitive matches. TV-MA can include violence or language, not just sexual content.</div>
+        </div>
+        <div class="inputContainer">
+          <label for="acgTags">Metadata tags (one per line)</label>
+          <textarea id="acgTags" rows="5" style="display:block;width:100%;box-sizing:border-box;background:transparent;color:inherit;border:1px solid #888;border-radius:4px;padding:.65em;font:inherit"></textarea>
+        </div>
+        <div class="inputContainer">
+          <label for="acgKeywords">Title keywords (one per line)</label>
+          <textarea id="acgKeywords" rows="3" style="display:block;width:100%;box-sizing:border-box;background:transparent;color:inherit;border:1px solid #888;border-radius:4px;padding:.65em;font:inherit"></textarea>
+          <div class="fieldDescription">Matches any part of the title, case-insensitively. Leave empty to disable title matching.</div>
+        </div>
+        <div class="inputContainer">
+          <label for="acgWarning">Confirmation message</label>
+          <textarea id="acgWarning" rows="3" maxlength="1000" required style="display:block;width:100%;box-sizing:border-box;background:transparent;color:inherit;border:1px solid #888;border-radius:4px;padding:.65em;font:inherit"></textarea>
+        </div>
+        <h3>Web integration</h3>
+        <p><label><input id="acgMaintain" type="checkbox"> Apply or repair Web activation on server startup</label></p>
+        <p class="fieldDescription">Opt-in only. Updates the server's Web index and plugin list using backups. Requires write permissions and Jellyfin Web 12.4. Your existing webroot edits outside the plugin markers are preserved.</p>
+        <button is="emby-button" type="submit" class="raised button-submit block emby-button">Save settings</button>
+      </fieldset>
+    </form>
+    <p id="acgAdminStatus" role="status" aria-live="polite"></p>
+    <div class="verticalSection">
+      <h3>Web activation status</h3>
+      <p id="acgWebStatus" role="status" aria-live="polite">Checking…</p>
+      <p>Activate to use the current embedded script without copying JavaScript or running Python. Reload Web clients afterward. Remove activation before disabling or uninstalling the plugin.</p>
+      <p id="acgBackupInfo" style="overflow-wrap:anywhere"></p>
+      <div style="display:flex;gap:.7em;flex-wrap:wrap">
+        <button id="acgActivate" is="emby-button" type="button" class="raised emby-button" disabled>Activate / repair Web</button>
+        <button id="acgRemove" is="emby-button" type="button" class="raised emby-button" disabled>Remove Web activation</button>
+        <button id="acgRefresh" is="emby-button" type="button" class="raised emby-button">Refresh status</button>
+      </div>
+    </div>
+    <div class="verticalSection">
+      <h3>Personal approvals</h3>
+      <p>Each user can manage their own approvals in Settings → Content approvals or a series' More menu. The dashboard never displays or overwrites personal approval records.</p>
+      <p>This is an advisory playback warning, not parental-control enforcement. Unavailable APIs and unsupported clients may bypass it.</p>
+    </div>
   </div></div>
+  <script type="text/javascript">
+    (function () {
+        'use strict';
+        const page = document.getElementById('AdultContentGuardConfigPage');
+        if (!page || page.dataset.acgInitialized) return;
+        page.dataset.acgInitialized = 'true';
+        const $ = id => page.querySelector('#' + id);
+        const fieldset = $('acgAdminFields');
+        const status = $('acgAdminStatus');
+        const webStatus = $('acgWebStatus');
+        const backup = $('acgBackupInfo');
+        const form = $('acgAdminForm');
+        let session = null, busy = false, loaded = false;
+        const current = () => {
+            const client = window.ApiClient;
+            return client && client.accessToken() ? { client, token: client.accessToken(),
+                user: client.getCurrentUserId(), url: client.getUrl('AdultContentGuard/Admin/') } : null;
+        };
+        const same = () => {
+            const now = current();
+            return now && session && now.token === session.token && now.user === session.user && now.url === session.url;
+        };
+        async function call(route, method = 'GET', body) {
+            if (!same()) throw new Error('Account changed. Reopen this settings page.');
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 20000);
+            try {
+                const response = await fetch(session.client.getUrl('AdultContentGuard/Admin/' + route), {
+                    method, cache: 'no-store', signal: controller.signal,
+                    headers: { Authorization: 'MediaBrowser Token="' + encodeURIComponent(session.token) + '"',
+                        Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+                    ...(body ? { body: JSON.stringify(body) } : {})
+                });
+                const raw = await response.text();
+                let data; try { data = JSON.parse(raw); } catch { data = raw; }
+                if (!same()) throw new Error('Account changed.');
+                if (!response.ok) {
+                    const error = new Error(data && data.message || (typeof data === 'string' && data.length < 1000 ? data : '') || 'HTTP ' + response.status);
+                    error.data = data;
+                    throw error;
+                }
+                return data;
+            } finally { clearTimeout(timer); }
+        }
+        const setBusy = value => {
+            busy = value;
+            fieldset.disabled = value || !loaded;
+            $('acgActivate').disabled = value || !loaded;
+            $('acgRemove').disabled = value || !loaded;
+            $('acgRefresh').disabled = value;
+        };
+        function populate(s) {
+            $('acgEnabled').checked = s.enabled;
+            $('acgRemember').checked = s.askToRememberSeriesApproval;
+            $('acgRatings').value = (s.triggerRatings || []).join('\n');
+            $('acgTags').value = (s.triggerTags || []).join('\n');
+            $('acgKeywords').value = (s.triggerNameKeywords || []).join('\n');
+            $('acgWarning').value = s.warningText;
+            $('acgMaintain').checked = s.maintainWebActivation;
+        }
+        function showWeb(s) {
+            const labels = { managed: 'Active — embedded script', manual: 'Manual/static activation detected',
+                outdated: 'Older managed activation', inactive: 'Not installed', partial: 'Partial activation',
+                unavailable: 'Web files unavailable', error: 'Activation error' };
+            webStatus.textContent = (labels[s.mode] || 'Unknown') + ' · ' + s.message;
+            if (s.backupPath) backup.textContent = 'Backup: ' + s.backupPath;
+        }
+        async function load() {
+            if (busy) return;
+            session = current(); loaded = false; setBusy(true);
+            status.textContent = 'Loading settings…'; backup.textContent = '';
+            try {
+                const config = await call('Settings');
+                populate(config); loaded = true; status.textContent = '';
+                showWeb(await call('Web'));
+            } catch (error) {
+                status.textContent = 'Unable to load settings: ' + error.message;
+            } finally { setBusy(false); }
+        }
+        const lines = id => $(id).value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+        form.addEventListener('submit', async event => {
+            event.preventDefault();
+            if (busy || !loaded) return;
+            const body = {
+                enabled: $('acgEnabled').checked, askToRememberSeriesApproval: $('acgRemember').checked,
+                triggerRatings: lines('acgRatings'), triggerTags: lines('acgTags'),
+                triggerNameKeywords: lines('acgKeywords'), warningText: $('acgWarning').value,
+                maintainWebActivation: $('acgMaintain').checked
+            };
+            setBusy(true); status.textContent = 'Saving…';
+            try {
+                populate(await call('Settings', 'PUT', body));
+                status.textContent = 'Settings saved. Changes apply to subsequent playback checks.';
+            } catch (error) { status.textContent = 'Could not save: ' + error.message; }
+            finally { setBusy(false); }
+        });
+        async function webAction(action) {
+            if (busy || !loaded) return;
+            setBusy(true); webStatus.textContent = 'Working…'; backup.textContent = '';
+            try {
+                showWeb(await call('Web/' + action, 'POST'));
+                if (action === 'Remove') $('acgMaintain').checked = false;
+            } catch (error) {
+                if (error.data && typeof error.data === 'object' && error.data.mode) showWeb(error.data);
+                else webStatus.textContent = 'Could not change activation: ' + error.message;
+                // Removal disables startup maintenance even if the filesystem edit fails.
+                if (action === 'Remove') {
+                    try { $('acgMaintain').checked = (await call('Settings')).maintainWebActivation; }
+                    catch { status.textContent = 'Refresh settings before making another change.'; loaded = false; }
+                }
+            } finally { setBusy(false); }
+        }
+        $('acgActivate').addEventListener('click', () => void webAction('Activate'));
+        $('acgRemove').addEventListener('click', () => {
+            if (window.confirm('Remove the Web integration and disable automatic repair? Saved approvals remain.'))
+                void webAction('Remove');
+        });
+        $('acgRefresh').addEventListener('click', async () => {
+            if (busy) return;
+            if (!loaded) { await load(); return; }
+            setBusy(true);
+            try { showWeb(await call('Web')); } catch (error) { webStatus.textContent = error.message; }
+            finally { setBusy(false); }
+        });
+        page.addEventListener('viewshow', () => void load());
+        // The legacy route normally dispatches viewshow after executing scripts.
+        // Support first load even if that event already fired.
+        if (window.ApiClient && !loaded) void load();
+    })();
+  </script>
 </div>
 </body>
 </html>

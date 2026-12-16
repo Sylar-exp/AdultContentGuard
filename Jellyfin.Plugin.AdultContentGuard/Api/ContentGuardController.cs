@@ -76,6 +76,28 @@ public sealed class ContentGuardController(ILibraryManager libraryManager) : Con
                 .Select(x => x.SeriesId).Distinct().ToArray());
     }
 
+    /// <summary>Return approval state for a series accessible to the authenticated user.</summary>
+    [HttpGet("Approval/Series")]
+    public ActionResult<SeriesApprovalState> GetSeriesApproval([FromQuery] Guid seriesId)
+    {
+        if (!TryGetUserId(out var userId)) return Unauthorized();
+        var plugin = Plugin.Instance;
+        if (plugin is null) return StatusCode(503);
+        if (seriesId == Guid.Empty) return BadRequest();
+        var series = libraryManager.GetItemById<Series>(seriesId, userId);
+        if (series is null) return NotFound();
+        lock (plugin)
+        {
+            var config = plugin.Configuration;
+            var approval = config.SeriesApprovals.Where(x => x.UserId == userId && x.SeriesId == seriesId)
+                .OrderByDescending(x => x.ApprovedUtc).FirstOrDefault();
+            Response.Headers.CacheControl = "no-store";
+            return Ok(new SeriesApprovalState(seriesId, series.Name ?? "Unknown series",
+                approval is not null, config.Enabled && config.AskToRememberSeriesApproval,
+                approval is null ? null : DateTime.SpecifyKind(approval.ApprovedUtc, DateTimeKind.Utc)));
+        }
+    }
+
     /// <summary>List the signed-in user's approvals with accessible series names and dates.</summary>
     [HttpGet("Approval/Details")]
     public ActionResult<ApprovalDetails[]> ListApprovalDetails()
@@ -113,7 +135,7 @@ public sealed class ContentGuardController(ILibraryManager libraryManager) : Con
         if (plugin is null) return StatusCode(503);
         lock (plugin)
         {
-            var config = plugin.Configuration;
+            var config = plugin.Configuration.Copy();
             var count = config.SeriesApprovals.Where(x => x.UserId == userId)
                 .Select(x => x.SeriesId).Distinct().Count();
             if (count > 0)
@@ -137,7 +159,7 @@ public sealed class ContentGuardController(ILibraryManager libraryManager) : Con
             return NotFound();
         lock (plugin)
         {
-            var config = plugin.Configuration;
+            var config = plugin.Configuration.Copy();
             if (request.Approved && (!config.Enabled || !config.AskToRememberSeriesApproval))
                 return Conflict("Remembered approval is disabled.");
             config.SeriesApprovals.RemoveAll(x => x.UserId == userId && x.SeriesId == request.SeriesId);

@@ -21,7 +21,25 @@ public sealed class PluginConfiguration : BasePluginConfiguration
 
     public bool AskToRememberSeriesApproval { get; set; } = true;
 
+    /// <summary>Opt-in only: maintain the plugin web bootstrap at server startup.</summary>
+    public bool MaintainWebActivation { get; set; } = false;
+
     public List<SeriesApproval> SeriesApprovals { get; set; } = [];
+
+    public PluginConfiguration Copy() => new()
+    {
+        Enabled = Enabled,
+        TriggerRatings = (TriggerRatings ?? []).ToArray(),
+        TriggerTags = (TriggerTags ?? []).ToArray(),
+        TriggerNameKeywords = (TriggerNameKeywords ?? []).ToArray(),
+        WarningText = WarningText,
+        AskToRememberSeriesApproval = AskToRememberSeriesApproval,
+        MaintainWebActivation = MaintainWebActivation,
+        SeriesApprovals = (SeriesApprovals ?? []).Select(x => new SeriesApproval
+        {
+            UserId = x.UserId, SeriesId = x.SeriesId, ApprovedUtc = x.ApprovedUtc
+        }).ToList()
+    };
 
     public PluginConfiguration()
     {

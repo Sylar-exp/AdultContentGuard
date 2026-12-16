@@ -1,4 +1,4 @@
-/* Adult Content Guard 1.2 — Jellyfin Web 12.4 PreplayIntercept.
+/* Adult Content Guard 1.5 — Jellyfin Web 12.4 PreplayIntercept.
    Loaded synchronously by index.html before the app. The config.json plugins list
    names the window factory below. Playback uses the native interceptor; approval management adds a settings entry. */
 (function (root) {
@@ -333,6 +333,197 @@
         schedule();
     }
 
+    // Jellyfin Web 12.4 supplies no context-menu extension API. Bind only to
+    // the menu opened from an item details More button or a verified series card.
+    // The server verifies the actual item type and library access before we add a row.
+    function installSeriesMenu(deps) {
+        let pending = null;
+        const knownCommands = new Set(['addtocollection', 'addtoplaylist', 'downloadall',
+            'edit', 'editimages', 'refresh', 'share', 'queue', 'queuenext', 'shuffle',
+            'delete', 'copy-stream', 'multiSelect', 'moremediainfo']);
+        const sheets = () => [...document.querySelectorAll('.actionSheet')];
+
+        function sync() {
+            const context = pending;
+            if (!context || !context.state || Date.now() > context.deadline ||
+                !sameSession(deps, context.session) || root.location.hash !== context.hash) return;
+            const sheet = sheets().find(s => !context.existing.has(s) &&
+                [...s.querySelectorAll('.actionSheetMenuItem[data-id]')]
+                    .some(b => knownCommands.has(b.dataset.id)));
+            const list = sheet?.querySelector('.actionSheetScroller');
+            if (!list || list.querySelector('[data-acg-series-menu]') || !sheet.classList.contains('opened')) return;
+            pending = null;
+            // A native menu item with NO data-id causes the native action sheet to
+            // close without choosing a Jellyfin command. Wait for its close event
+            // (including history/focus cleanup) before opening our own modal.
+            const row = makeButton('', 'listItem listItem-button actionSheetMenuItem acg-series-menu');
+            row.setAttribute('data-acg-series-menu', '');
+            const text = document.createElement('span');
+            text.className = 'listItemBody actionSheetItemText';
+            text.textContent = 'Content approval';
+            row.append(text);
+            row.addEventListener('click', () => {
+                sheet.addEventListener('close', () => {
+                    if (sameSession(deps, context.session) && root.location.hash === context.hash)
+                        root.setTimeout(() => {
+                            if (sameSession(deps, context.session) && root.location.hash === context.hash)
+                                openSeriesApproval(deps, context.id);
+                        }, 0);
+                }, { once: true });
+            }, { once: true });
+            list.append(row);
+        }
+        document.addEventListener('click', event => {
+            if (!(event.target instanceof Element)) return;
+            // Subsequent clicks invalidate any unclaimed asynchronous menu context.
+            pending = null;
+            const detail = event.target.closest('#itemDetailPage .btnMoreCommands');
+            const cardButton = event.target.closest('[data-action="menu"]');
+            const card = cardButton?.closest('[data-type="Series"][data-id]');
+            const session = currentSession(deps);
+            if ((!detail && !card) || !session) return;
+            const params = new URLSearchParams(root.location.hash.split('?')[1] ?? root.location.search);
+            const id = detail ? params.get('id') : card.dataset.id;
+            const serverId = detail ? params.get('serverId') : card.dataset.serverid;
+            if (!/^[0-9a-f]{32}$/i.test(normalId(id))) return;
+            // Do not bind a card from a different connected server to the current account.
+            if (serverId && normalId(session.client.serverInfo?.()?.Id) !== normalId(serverId)) return;
+            const context = { id, session, hash: root.location.hash, existing: new Set(sheets()),
+                deadline: Date.now() + 8000, state: null };
+            pending = context;
+            request(session.client, 'Approval/Series?seriesId=' + encodeURIComponent(id))
+                .then(state => {
+                    if (pending !== context || normalId(state?.seriesId) !== normalId(id)) return;
+                    context.state = state;
+                    sync();
+                }).catch(() => { if (pending === context) pending = null; });
+        }, true);
+        const observer = new MutationObserver(sync);
+        observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true,
+            attributeFilter: ['class'] });
+        root.addEventListener('hashchange', () => { pending = null; });
+    }
+
+    function openSeriesApproval(deps, seriesId) {
+        if (document.querySelector('.acg-overlay')) return;
+        const session = currentSession(deps);
+        if (!session) return;
+        const priorFocus = document.activeElement;
+        const overlay = document.createElement('div');
+        overlay.className = 'acg-overlay acg-series-overlay';
+        const dialog = document.createElement('section');
+        dialog.className = 'acg-dialog acg-manager acg-series-dialog';
+        dialog.setAttribute('role', 'dialog');
+        dialog.setAttribute('aria-modal', 'true');
+        dialog.setAttribute('aria-labelledby', 'acg-series-heading');
+        const title = document.createElement('h2');
+        title.id = 'acg-series-heading';
+        title.textContent = 'Content approval';
+        const name = document.createElement('p');
+        name.className = 'acg-title';
+        const status = document.createElement('p');
+        status.className = 'acg-manager-status';
+        status.setAttribute('role', 'status');
+        const desc = document.createElement('p');
+        desc.textContent = 'Saved approval skips future adult-content warnings for this entire series, for your account only.';
+        const actions = document.createElement('div');
+        actions.className = 'acg-actions';
+        const closeButton = makeButton('Close');
+        const refresh = makeButton('Refresh');
+        const change = makeButton('Save approval', 'acg-yes');
+        change.hidden = true;
+        actions.append(closeButton, refresh, change);
+        dialog.append(title, name, desc, status, actions);
+        overlay.append(dialog);
+        document.body.append(overlay);
+        let state, busy = false, closed = false;
+        const close = () => {
+            if (closed) return;
+            closed = true;
+            document.removeEventListener('keydown', keydown, true);
+            root.removeEventListener('hashchange', close);
+            overlay.remove();
+            if (priorFocus?.isConnected) priorFocus.focus();
+        };
+        const valid = () => {
+            if (!sameSession(deps, session)) close();
+            return !closed;
+        };
+        const keydown = event => {
+            if (event.key === 'Escape') {
+                event.preventDefault(); event.stopImmediatePropagation(); close();
+            } else if (event.key === 'Tab') {
+                const buttons = [...dialog.querySelectorAll('button:not([disabled]):not([hidden])')];
+                const i = buttons.indexOf(document.activeElement);
+                if (event.shiftKey && i <= 0) { event.preventDefault(); buttons.at(-1)?.focus(); }
+                else if (!event.shiftKey && (i < 0 || i === buttons.length - 1)) {
+                    event.preventDefault(); buttons[0]?.focus();
+                }
+                event.stopPropagation();
+            }
+        };
+        function render(message, error = false) {
+            if (!valid()) return;
+            name.textContent = state?.seriesName || '';
+            if (message) status.textContent = message;
+            status.classList.toggle('acg-error', error);
+            refresh.disabled = busy;
+            change.hidden = !state || (!state.canSave && !state.approved);
+            change.disabled = busy;
+            change.textContent = state?.approved ? 'Revoke approval' : 'Save approval';
+            change.className = state?.approved ? 'acg-danger' : 'acg-yes';
+            dialog.setAttribute('aria-busy', String(busy));
+        }
+        async function load() {
+            if (busy || !valid()) return;
+            busy = true;
+            state = undefined;
+            render('Loading approval…');
+            try {
+                const result = await request(session.client,
+                    'Approval/Series?seriesId=' + encodeURIComponent(seriesId));
+                if (!valid()) return;
+                if (normalId(result?.seriesId) !== normalId(seriesId) ||
+                    typeof result.approved !== 'boolean' || typeof result.canSave !== 'boolean')
+                    throw new Error('Invalid approval state');
+                state = result;
+                render(state.approved ? (state.canSave ? 'Approval saved.' :
+                    'Approval saved, but remembered approvals are currently disabled.') :
+                    (state.canSave ? 'No saved approval.' : 'Remembered approvals are disabled.'));
+            } catch (error) {
+                render('Could not load approval. Refresh to retry. (' + error.message + ')', true);
+            } finally { busy = false; if (valid()) { refresh.disabled = false; change.disabled = false; dialog.setAttribute('aria-busy', 'false'); } }
+        }
+        change.addEventListener('click', async () => {
+            if (busy || !valid() || !state || (!state.approved && !state.canSave)) return;
+            const desired = !state.approved;
+            busy = true;
+            render(desired ? 'Saving approval…' : 'Revoking approval…');
+            try {
+                const result = desired ? await request(session.client, 'Approval', {
+                    method: 'POST', body: JSON.stringify({ seriesId, approved: true })
+                }) : await request(session.client, 'Approval?seriesId=' + encodeURIComponent(seriesId),
+                    { method: 'DELETE' });
+                if (!valid()) return;
+                if (normalId(result?.seriesId) !== normalId(seriesId) || result.saved !== desired)
+                    throw new Error('Unexpected approval response');
+                state.approved = desired;
+                render(desired ? 'Approval saved.' : 'Approval revoked. Future flagged playback will ask again.');
+            } catch (error) {
+                // Uncertain result: require a fresh read before another write.
+                state = undefined;
+                render('Could not update approval. Refresh to verify. (' + error.message + ')', true);
+            } finally { busy = false; if (valid()) { refresh.disabled = false; change.disabled = false; dialog.setAttribute('aria-busy', 'false'); } }
+        });
+        closeButton.addEventListener('click', close);
+        refresh.addEventListener('click', () => void load());
+        overlay.addEventListener('click', event => { if (event.target === overlay) close(); event.stopPropagation(); });
+        root.addEventListener('hashchange', close);
+        document.addEventListener('keydown', keydown, true);
+        closeButton.focus();
+        void load();
+    }
+
     function showDialog(check, seriesName) {
         return new Promise(resolve => {
             const previousFocus = document.activeElement;
@@ -447,6 +638,8 @@
           .acg-manager-header h2{margin:0}
           .acg-manager button{min-height:44px;padding:10px 14px;background:#555;color:#fff;border:0;border-radius:7px;font:inherit;cursor:pointer}
           .acg-manager .acg-danger{background:#962f39}
+          .acg-manager .acg-yes{background:#167ab5}
+          .acg-manager button[hidden]{display:none!important}
           .acg-manager button:disabled{opacity:.5;cursor:default}
           .acg-manager-status{font-size:.9em;color:#bcbcbc;overflow-wrap:anywhere}
           .acg-manager-status.acg-error{color:#ffb2ad}
@@ -474,7 +667,7 @@
             this.pending = false;
             addStyle();
             root.AdultContentGuard = {
-                version: '1.2.0',
+                version: '1.5.0',
                 registered: true,
                 async listApprovals() {
                     return request(deps.ServerConnections.currentApiClient(), 'Approval');
@@ -485,6 +678,7 @@
                 async revokeAll() {
                     return request(deps.ServerConnections.currentApiClient(), 'Approval/All', { method: 'DELETE' });
                 },
+                openSeriesApproval(seriesId) { openSeriesApproval(deps, seriesId); },
                 openManager() {
                     openApprovalManager(deps);
                 },
@@ -498,7 +692,8 @@
                 }
             };
             installSettingsEntry(deps);
-            console.info('[Adult Content Guard] 1.2 registered');
+            installSeriesMenu(deps);
+            console.info('[Adult Content Guard] 1.5 registered');
         }
 
         async intercept(options) {
@@ -510,6 +705,9 @@
             // Reject overlapping requests rather than allow a second play behind the dialog.
             if (this.pending) throw new Error('An adult content check is already in progress');
             this.pending = true;
+            const playbackToken = client.accessToken();
+            const playbackUser = client.getCurrentUserId?.();
+            const identityChanged = () => client.accessToken() !== playbackToken || client.getCurrentUserId?.() !== playbackUser;
             try {
                 let check;
                 try {
@@ -522,9 +720,11 @@
                     console.warn('[Adult Content Guard] Check failed; playback allowed', error);
                     return;
                 }
+                if (identityChanged()) throw new Error('Adult Content Guard: account changed');
                 if (!check.requiresConfirmation) return;
                 this.deps.loading?.hide?.();
                 const decision = await showDialog(check, item.SeriesName);
+                if (identityChanged()) throw new Error('Adult Content Guard: account changed');
                 if (!decision.accepted) throw new Error('Adult Content Guard: playback declined');
                 if (decision.remember) {
                     try {

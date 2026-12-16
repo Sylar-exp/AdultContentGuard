@@ -6,7 +6,7 @@ KEY = "AdultContentGuardWebPlugin"
 SCRIPT = "adult-content-guard.js"
 MARKER = '<!-- AdultContentGuard:begin -->'
 END = '<!-- AdultContentGuard:end -->'
-BLOCK = f'{MARKER}\n<script src="{SCRIPT}?v=1.2.0"></script>\n{END}'
+BLOCK = f'{MARKER}\n<script src="{SCRIPT}?v=1.5.0"></script>\n{END}'
 PATTERN = re.compile(re.escape(MARKER) + r'.*?' + re.escape(END), re.S)
 
 def write_atomic(path, data):
@@ -31,6 +31,14 @@ def edit(webroot, mode, backup_root, source):
         raise ValueError("config.json must contain the existing plugins array; no files changed.")
     if html.count(MARKER) != html.count(END) or html.count(MARKER) > 1:
         raise ValueError("Unexpected activation markers; no files changed.")
+    if MARKER in html:
+        match = PATTERN.search(html)
+        if not match or not re.fullmatch(r'\s*<script\s+src="(?:adult-content-guard\.js|\.\./AdultContentGuard/ClientScript)(?:\?v=[0-9.]+)?"></script>\s*',
+                                         match.group()[len(MARKER):-len(END)]):
+            raise ValueError("Unexpected content inside activation markers; no files changed.")
+    outside = PATTERN.sub('', html)
+    if 'adult-content-guard.js' in outside.lower() or '../adultcontentguard/clientscript' in outside.lower():
+        raise ValueError("Unmarked Adult Content Guard inclusion; no files changed.")
     if script.exists() and not script.read_text(encoding='utf-8-sig').startswith('/* Adult Content Guard'):
         raise ValueError(f"Refusing to overwrite or remove unrelated {script.name}")
     if mode == 'install':

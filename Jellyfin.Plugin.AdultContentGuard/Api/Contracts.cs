@@ -32,3 +32,10 @@ public sealed record ApprovalDetails(
 
 public sealed record BulkRevocationResponse(
     [property: JsonPropertyName("revokedCount")] int RevokedCount);
+
+public sealed record SeriesApprovalState(
+    [property: JsonPropertyName("seriesId")] Guid SeriesId,
+    [property: JsonPropertyName("seriesName")] string SeriesName,
+    [property: JsonPropertyName("approved")] bool Approved,
+    [property: JsonPropertyName("canSave")] bool CanSave,
+    [property: JsonPropertyName("approvedUtc")] DateTime? ApprovedUtc);
