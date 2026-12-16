@@ -1,6 +1,6 @@
-/* Adult Content Guard 1.1 — Jellyfin Web 12.4 PreplayIntercept.
+/* Adult Content Guard 1.2 — Jellyfin Web 12.4 PreplayIntercept.
    Loaded synchronously by index.html before the app. The config.json plugins list
-   names the window factory below. No wrapping fetch, scraping buttons or browser extension. */
+   names the window factory below. Playback uses the native interceptor; approval management adds a settings entry. */
 (function (root) {
     'use strict';
     const key = 'AdultContentGuardWebPlugin';
@@ -24,6 +24,313 @@
         } finally {
             clearTimeout(timeout);
         }
+    }
+
+    const normalId = value => String(value || '').replace(/-/g, '').toLowerCase();
+
+    function currentSession(deps) {
+        try {
+            const client = deps.ServerConnections.currentApiClient();
+            const userId = normalId(client?.getCurrentUserId?.());
+            const token = client?.accessToken?.();
+            if (!userId || !token) return null;
+            return { client, userId, token, server: client.getUrl('AdultContentGuard/Approval') };
+        } catch {
+            return null;
+        }
+    }
+
+    function sameSession(deps, original) {
+        const now = currentSession(deps);
+        return !!now && now.userId === original.userId && now.token === original.token &&
+            now.server === original.server;
+    }
+
+    function makeButton(label, className = '') {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = label;
+        if (className) button.className = className;
+        return button;
+    }
+
+    function openApprovalManager(deps) {
+        // Do not stack management dialogs or open one over a playback-warning modal.
+        if (document.querySelector('.acg-overlay')) return;
+        const session = currentSession(deps);
+        if (!session) {
+            deps.toast?.('Sign in to manage your saved approvals.');
+            return;
+        }
+        const previousFocus = document.activeElement;
+        const overlay = document.createElement('div');
+        overlay.className = 'acg-overlay acg-manager-overlay';
+        const dialog = document.createElement('section');
+        dialog.className = 'acg-dialog acg-manager';
+        dialog.setAttribute('role', 'dialog');
+        dialog.setAttribute('aria-modal', 'true');
+        dialog.setAttribute('aria-labelledby', 'acg-manager-title');
+
+        const heading = document.createElement('h2');
+        heading.id = 'acg-manager-title';
+        heading.textContent = 'Content approvals';
+        const closeButton = makeButton('Close', 'acg-close');
+        const header = document.createElement('div');
+        header.className = 'acg-manager-header';
+        header.append(heading, closeButton);
+        const summary = document.createElement('p');
+        summary.textContent = 'Manage series you have approved for your account.';
+        const status = document.createElement('p');
+        status.className = 'acg-manager-status';
+        status.setAttribute('role', 'status');
+        status.setAttribute('aria-live', 'polite');
+        const list = document.createElement('div');
+        list.className = 'acg-approval-list';
+        const confirmPanel = document.createElement('div');
+        confirmPanel.className = 'acg-confirm-panel';
+        confirmPanel.hidden = true;
+        const confirmationText = document.createElement('p');
+        confirmationText.textContent = 'Revoke every saved series approval for your account? Future flagged playback will ask again.';
+        const confirmActions = document.createElement('div');
+        confirmActions.className = 'acg-actions';
+        const cancelAll = makeButton('Cancel');
+        const confirmAll = makeButton('Confirm revoke all', 'acg-danger');
+        confirmActions.append(cancelAll, confirmAll);
+        confirmPanel.append(confirmationText, confirmActions);
+        const footer = document.createElement('div');
+        footer.className = 'acg-actions acg-manager-footer';
+        const reload = makeButton('Refresh');
+        const all = makeButton('Revoke all approvals', 'acg-danger');
+        footer.append(reload, all);
+        dialog.append(header, summary, status, list, confirmPanel, footer);
+        overlay.append(dialog);
+        document.body.append(overlay);
+
+        let rows = [];
+        let loaded = false;
+        let busy = false;
+        let closed = false;
+        let confirmingAll = false;
+
+        const close = () => {
+            if (closed) return;
+            closed = true;
+            document.removeEventListener('keydown', keydown, true);
+            root.removeEventListener('hashchange', close);
+            overlay.remove();
+            if (previousFocus?.isConnected) previousFocus.focus();
+        };
+        const keydown = event => {
+            if (event.key === 'Escape') {
+                event.preventDefault(); event.stopImmediatePropagation(); close();
+            } else if (event.key === 'Tab') {
+                const controls = [...dialog.querySelectorAll('button:not([disabled])')]
+                    .filter(button => !button.closest('[hidden]'));
+                const index = controls.indexOf(document.activeElement);
+                if (event.shiftKey && index <= 0) {
+                    event.preventDefault(); controls.at(-1)?.focus();
+                } else if (!event.shiftKey && (index < 0 || index === controls.length - 1)) {
+                    event.preventDefault(); controls[0]?.focus();
+                }
+                event.stopPropagation();
+            }
+        };
+        const sessionValid = () => {
+            if (closed) return false;
+            if (!sameSession(deps, session)) {
+                close();
+                return false;
+            }
+            return true;
+        };
+        const scopedRequest = async (route, options) => {
+            if (!sessionValid()) throw new Error('Account changed');
+            // Use the actual authenticated client, with no userId from the settings URL.
+            const result = await request(session.client, route, options);
+            if (!sessionValid()) throw new Error('Account changed');
+            return result;
+        };
+        function dateLabel(value) {
+            if (!value) return '';
+            const date = new Date(value);
+            return Number.isFinite(date.getTime()) ? date.toLocaleDateString(undefined,
+                { year: 'numeric', month: 'short', day: 'numeric' }) : '';
+        }
+        function render() {
+            if (!sessionValid()) return;
+            const focused = document.activeElement;
+            const focusedRow = focused?.dataset?.acgSeries;
+            list.replaceChildren();
+            if (loaded && !rows.length && !busy) {
+                const empty = document.createElement('p');
+                empty.className = 'acg-empty';
+                empty.textContent = 'No saved series approvals.';
+                list.append(empty);
+            }
+            for (const entry of rows) {
+                const row = document.createElement('div');
+                row.className = 'acg-approval-row';
+                const info = document.createElement('div');
+                info.className = 'acg-approval-info';
+                const name = document.createElement('strong');
+                name.textContent = entry.available && entry.seriesName ? entry.seriesName : 'Unavailable series';
+                const meta = document.createElement('small');
+                const date = dateLabel(entry.approvedUtc);
+                meta.textContent = (date ? 'Approved ' + date : 'Saved approval') +
+                    (!entry.available ? ' · No longer accessible' : '');
+                info.append(name, meta);
+                const revoke = makeButton('Revoke', 'acg-revoke');
+                revoke.dataset.acgSeries = entry.seriesId;
+                revoke.setAttribute('aria-label', 'Revoke approval for ' + name.textContent);
+                revoke.disabled = busy || confirmingAll;
+                revoke.addEventListener('click', () => void performRevoke(entry));
+                row.append(info, revoke);
+                list.append(row);
+            }
+            reload.disabled = busy || confirmingAll;
+            all.disabled = busy || confirmingAll || !rows.length;
+            confirmAll.disabled = busy;
+            cancelAll.disabled = busy;
+            confirmPanel.hidden = !confirmingAll;
+            dialog.setAttribute('aria-busy', String(busy));
+            // Preserve keyboard focus as the list is rebuilt.
+            if (focusedRow) {
+                const matching = [...list.querySelectorAll('button')].find(b => b.dataset.acgSeries === focusedRow);
+                if (matching && !matching.disabled) matching.focus();
+                else closeButton.focus();
+            }
+        }
+        function setStatus(message, error = false) {
+            if (closed) return;
+            status.textContent = message;
+            status.classList.toggle('acg-error', error);
+        }
+        function countLabel() {
+            return rows.length + ' saved series';
+        }
+        async function load() {
+            if (busy || !sessionValid()) return;
+            confirmingAll = false;
+            busy = true;
+            setStatus('Loading saved approvals…');
+            render();
+            try {
+                const result = await scopedRequest('Approval/Details');
+                if (!Array.isArray(result) || result.some(entry => !entry || typeof entry.seriesId !== 'string'))
+                    throw new Error('Invalid approval list');
+                rows = result;
+                loaded = true;
+                setStatus(countLabel());
+            } catch (error) {
+                if (!closed) setStatus('Could not load approvals. Use Refresh to retry. (' + error.message + ')', true);
+            } finally {
+                busy = false;
+                render();
+            }
+        }
+        async function performRevoke(entry) {
+            if (busy || confirmingAll || !sessionValid()) return;
+            busy = true;
+            setStatus('Revoking approval…');
+            render();
+            try {
+                const response = await scopedRequest('Approval?seriesId=' + encodeURIComponent(entry.seriesId), { method: 'DELETE' });
+                if (response?.saved !== false || normalId(response.seriesId) !== normalId(entry.seriesId))
+                    throw new Error('Invalid revoke response');
+                rows = rows.filter(row => row.seriesId !== entry.seriesId);
+                setStatus('Approval revoked. ' + countLabel() + '.');
+            } catch (error) {
+                if (!closed) setStatus('Could not revoke approval. Try again. (' + error.message + ')', true);
+            } finally {
+                busy = false;
+                render();
+            }
+        }
+        async function performRevokeAll() {
+            if (busy || !confirmingAll || !sessionValid()) return;
+            busy = true;
+            setStatus('Revoking all approvals…');
+            render();
+            try {
+                const response = await scopedRequest('Approval/All', { method: 'DELETE' });
+                if (!Number.isInteger(response?.revokedCount) || response.revokedCount < 0)
+                    throw new Error('Invalid bulk revoke response');
+                rows = [];
+                setStatus('All saved approvals revoked.');
+            } catch (error) {
+                if (!closed) setStatus('Could not revoke all approvals. Try again. (' + error.message + ')', true);
+            } finally {
+                busy = false;
+                confirmingAll = false;
+                render();
+                if (!closed) closeButton.focus();
+            }
+        }
+        closeButton.addEventListener('click', close);
+        reload.addEventListener('click', () => void load());
+        all.addEventListener('click', () => {
+            if (busy || !rows.length || !sessionValid()) return;
+            confirmingAll = true;
+            render();
+            cancelAll.focus();
+        });
+        cancelAll.addEventListener('click', () => {
+            confirmingAll = false;
+            render();
+            all.focus();
+        });
+        confirmAll.addEventListener('click', () => void performRevokeAll());
+        overlay.addEventListener('click', event => {
+            if (event.target === overlay) close();
+            event.stopPropagation();
+        });
+        document.addEventListener('keydown', keydown, true);
+        root.addEventListener('hashchange', close);
+        closeButton.focus();
+        void load();
+    }
+
+    function installSettingsEntry(deps) {
+        // Jellyfin Web v12.4: the account Settings component has this fixed page ID
+        // and a Playback preferences link. Re-insert on client-side navigation.
+        // The new UI is isolated from the native playback interceptor.
+        let scheduled = false;
+        function sync() {
+            scheduled = false;
+            const page = document.getElementById('myPreferencesMenuPage');
+            const anchor = page?.querySelector('.lnkPlaybackPreferences');
+            const existing = page?.querySelector('[data-acg-settings-entry]');
+            const session = currentSession(deps);
+            const locationPart = root.location.hash.slice(1);
+            const query = locationPart.includes('?') ? locationPart.split('?')[1] : root.location.search;
+            const viewedUser = new URLSearchParams(query).get('userId');
+            // Do not display a 'my approvals' action while an administrator is
+            // inspecting another user's settings. The API itself also ignores URL user IDs.
+            if (!anchor || !session || (viewedUser && normalId(viewedUser) !== session.userId)) {
+                existing?.remove();
+                return;
+            }
+            if (existing) return;
+            const button = makeButton('Content approvals', 'acg-settings-entry');
+            button.setAttribute('data-acg-settings-entry', '');
+            button.addEventListener('click', () => {
+                const now = currentSession(deps);
+                const hashQuery = root.location.hash.split('?')[1] ?? root.location.search;
+                const requestedUser = new URLSearchParams(hashQuery).get('userId');
+                if (!now || (requestedUser && normalId(requestedUser) !== now.userId)) return;
+                openApprovalManager(deps);
+            });
+            anchor.insertAdjacentElement('afterend', button);
+        }
+        function schedule() {
+            if (scheduled) return;
+            scheduled = true;
+            root.setTimeout(sync, 40);
+        }
+        const observer = new MutationObserver(schedule);
+        observer.observe(document.documentElement, { childList: true, subtree: true });
+        root.addEventListener('hashchange', schedule);
+        schedule();
     }
 
     function showDialog(check, seriesName) {
@@ -133,7 +440,26 @@
           .acg-actions button{padding:12px 20px;min-height:44px;background:#555;color:white;border:0;border-radius:7px;font:inherit;cursor:pointer}
           .acg-actions .acg-yes{background:#167ab5}
           .acg-dialog :focus-visible{outline:3px solid #9edbff;outline-offset:3px}
-          @media(max-width:480px){.acg-dialog{padding:18px}.acg-actions button{flex:1}}
+          .acg-settings-entry{box-sizing:border-box;display:block;width:100%;margin:0;padding:14px 18px;text-align:left;color:inherit;background:transparent;border:0;border-bottom:1px solid rgba(128,128,128,.35);font:inherit;cursor:pointer;min-height:48px}
+          .acg-settings-entry:hover,.acg-settings-entry:focus-visible{background:rgba(128,128,128,.15)}
+          .acg-manager{width:min(100%,620px);max-height:min(85vh,85dvh);-webkit-overflow-scrolling:touch}
+          .acg-manager-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:14px}
+          .acg-manager-header h2{margin:0}
+          .acg-manager button{min-height:44px;padding:10px 14px;background:#555;color:#fff;border:0;border-radius:7px;font:inherit;cursor:pointer}
+          .acg-manager .acg-danger{background:#962f39}
+          .acg-manager button:disabled{opacity:.5;cursor:default}
+          .acg-manager-status{font-size:.9em;color:#bcbcbc;overflow-wrap:anywhere}
+          .acg-manager-status.acg-error{color:#ffb2ad}
+          .acg-approval-list{border-top:1px solid #484848;margin-bottom:12px}
+          .acg-approval-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 0;border-bottom:1px solid #484848}
+          .acg-approval-info{min-width:0;overflow-wrap:anywhere}
+          .acg-approval-info strong{display:block;line-height:1.4}
+          .acg-approval-info small{display:block;color:#bcbcbc;padding-top:4px}
+          .acg-revoke{flex-shrink:0}
+          .acg-empty{padding:18px 0 4px}
+          .acg-confirm-panel{padding:12px;background:#383030;border:1px solid #87545a;border-radius:8px;margin:12px 0}
+          .acg-confirm-panel[hidden]{display:none!important}
+          @media(max-width:480px){.acg-dialog{padding:18px}.acg-actions button{flex:1}.acg-manager-header{gap:8px}.acg-manager-header h2{font-size:1.25em}}
         `;
         document.head.append(style);
     }
@@ -148,10 +474,19 @@
             this.pending = false;
             addStyle();
             root.AdultContentGuard = {
-                version: '1.1.0',
+                version: '1.2.0',
                 registered: true,
                 async listApprovals() {
                     return request(deps.ServerConnections.currentApiClient(), 'Approval');
+                },
+                async listApprovalDetails() {
+                    return request(deps.ServerConnections.currentApiClient(), 'Approval/Details');
+                },
+                async revokeAll() {
+                    return request(deps.ServerConnections.currentApiClient(), 'Approval/All', { method: 'DELETE' });
+                },
+                openManager() {
+                    openApprovalManager(deps);
                 },
                 async revoke(seriesId) {
                     return request(deps.ServerConnections.currentApiClient(),
@@ -162,7 +497,8 @@
                         'Check?itemId=' + encodeURIComponent(itemId));
                 }
             };
-            console.info('[Adult Content Guard] 1.1 registered');
+            installSettingsEntry(deps);
+            console.info('[Adult Content Guard] 1.2 registered');
         }
 
         async intercept(options) {

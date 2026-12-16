@@ -8,7 +8,7 @@ PROJECT = ROOT / 'Jellyfin.Plugin.AdultContentGuard'
 DLL = 'Jellyfin.Plugin.AdultContentGuard.dll'
 GUID = 'a0a4f982-1d2d-4f47-8e21-bc0e55b2a190'
 DESCRIPTION = 'Confirm mature video playback and optionally remember approval per series.'
-CHANGELOG = 'Adds the Jellyfin Web 12.4 pre-play interceptor, an optional per-series approval, and series metadata inheritance.'
+CHANGELOG = 'Adds per-user approval management in Jellyfin Web settings, named series, individual revocation and confirmed bulk revocation.'
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)

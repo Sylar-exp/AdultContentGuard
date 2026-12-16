@@ -4,7 +4,7 @@
 <body>
 <div id="AdultContentGuardConfigPage" data-role="page" class="page type-interior">
   <div data-role="content"><div class="content-primary">
-    <h2>Adult Content Guard 1.1</h2>
+    <h2>Adult Content Guard 1.2</h2>
     <p>The server plugin checks the episode and series metadata, and stores approvals per user and series.
     Jellyfin Web must also be activated; see README.md in the source package.</p>
     <h3>Detection settings</h3>
@@ -13,8 +13,9 @@
     Mature ratings may reflect language or violence rather than sexual content.</p>
     <h3>Saved approvals</h3>
     <p>Use the in-playback checkbox to skip subsequent warnings for the current account.
-    From a browser with the web interceptor activated, run <code>AdultContentGuard.listApprovals()</code>
-    and <code>AdultContentGuard.revoke("series-guid")</code> in the developer console.</p>
+    Each user can open their own Settings and select <strong>Content approvals</strong> below Playback
+    to list, revoke or clear their saved series. This is a personal settings entry, not an administrator-only page.
+    The new client JavaScript must be activated for the management interface to appear.</p>
     <p>This is a confirmation reminder, not a parental-control restriction.
     The API can be unavailable, and other clients may bypass it.</p>
     <h3>Manual installation</h3>

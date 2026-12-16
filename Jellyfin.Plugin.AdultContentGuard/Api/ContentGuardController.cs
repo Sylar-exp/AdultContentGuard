@@ -76,6 +76,55 @@ public sealed class ContentGuardController(ILibraryManager libraryManager) : Con
                 .Select(x => x.SeriesId).Distinct().ToArray());
     }
 
+    /// <summary>List the signed-in user's approvals with accessible series names and dates.</summary>
+    [HttpGet("Approval/Details")]
+    public ActionResult<ApprovalDetails[]> ListApprovalDetails()
+    {
+        if (!TryGetUserId(out var userId)) return Unauthorized();
+        var plugin = Plugin.Instance;
+        if (plugin is null) return StatusCode(503);
+
+        // Snapshot under the same lock as writes; resolve metadata outside that lock.
+        (Guid SeriesId, DateTime ApprovedUtc)[] snapshot;
+        lock (plugin)
+            snapshot = plugin.Configuration.SeriesApprovals
+                .Where(x => x.UserId == userId)
+                .GroupBy(x => x.SeriesId)
+                .Select(g => (g.Key, g.Max(x => x.ApprovedUtc))).ToArray();
+
+        var details = snapshot.Select(entry =>
+        {
+            var series = libraryManager.GetItemById<Series>(entry.SeriesId, userId);
+            return new ApprovalDetails(entry.SeriesId, series?.Name,
+                DateTime.SpecifyKind(entry.ApprovedUtc, DateTimeKind.Utc), series is not null);
+        }).OrderBy(x => !x.Available).ThenBy(x => x.SeriesName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(x => x.SeriesId).ToArray();
+
+        Response.Headers.CacheControl = "no-store";
+        return Ok(details);
+    }
+
+    /// <summary>Revoke every remembered series for this user only, in a single configuration update.</summary>
+    [HttpDelete("Approval/All")]
+    public ActionResult<BulkRevocationResponse> RevokeAllApprovals()
+    {
+        if (!TryGetUserId(out var userId)) return Unauthorized();
+        var plugin = Plugin.Instance;
+        if (plugin is null) return StatusCode(503);
+        lock (plugin)
+        {
+            var config = plugin.Configuration;
+            var count = config.SeriesApprovals.Where(x => x.UserId == userId)
+                .Select(x => x.SeriesId).Distinct().Count();
+            if (count > 0)
+            {
+                config.SeriesApprovals.RemoveAll(x => x.UserId == userId);
+                plugin.UpdateConfiguration(config);
+            }
+            return Ok(new BulkRevocationResponse(count));
+        }
+    }
+
     /// <summary>Save or clear approval for an accessible series under this user.</summary>
     [HttpPost("Approval")]
     public ActionResult<ApprovalResponse> SaveApproval([FromBody] ApprovalRequest request)

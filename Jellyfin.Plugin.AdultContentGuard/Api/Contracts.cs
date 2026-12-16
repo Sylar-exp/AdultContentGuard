@@ -22,3 +22,13 @@ public sealed record ApprovalRequest(
 public sealed record ApprovalResponse(
     [property: JsonPropertyName("saved")] bool Saved,
     [property: JsonPropertyName("seriesId")] Guid SeriesId);
+
+/// <summary>An approval visible only to its owner. Missing or inaccessible series have no name.</summary>
+public sealed record ApprovalDetails(
+    [property: JsonPropertyName("seriesId")] Guid SeriesId,
+    [property: JsonPropertyName("seriesName")] string? SeriesName,
+    [property: JsonPropertyName("approvedUtc")] DateTime ApprovedUtc,
+    [property: JsonPropertyName("available")] bool Available);
+
+public sealed record BulkRevocationResponse(
+    [property: JsonPropertyName("revokedCount")] int RevokedCount);

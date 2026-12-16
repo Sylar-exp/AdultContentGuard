@@ -6,7 +6,7 @@ KEY = "AdultContentGuardWebPlugin"
 SCRIPT = "adult-content-guard.js"
 MARKER = '<!-- AdultContentGuard:begin -->'
 END = '<!-- AdultContentGuard:end -->'
-BLOCK = f'{MARKER}\n<script src="{SCRIPT}?v=1.1.0"></script>\n{END}'
+BLOCK = f'{MARKER}\n<script src="{SCRIPT}?v=1.2.0"></script>\n{END}'
 PATTERN = re.compile(re.escape(MARKER) + r'.*?' + re.escape(END), re.S)
 
 def write_atomic(path, data):

@@ -1,4 +1,4 @@
-# Jellyfin Adult Content Guard — 1.1.0.0
+# Jellyfin Adult Content Guard — 1.2.0.0
 
 Target: Jellyfin Server **12.4**, Jellyfin Web **12.4**, .NET 10.
 This release continues the source project you previously compiled. Same plugin GUID:
@@ -12,20 +12,31 @@ This release continues the source project you previously compiled. Same plugin G
 - Shows a modal with Yes / No and an **unchecked** “Save approval for this series” checkbox when applicable.
 - No (including Escape or backdrop) rejects the play attempt. Yes without checking the box approves this attempt only. Yes with checkbox saves the authenticated user's series approval on the server.
 - Movies have a warning but no series checkbox. Series IDs are derived on the server. An approval is per user, not global. Disabling the remember option also disables reuse of existing approvals.
-- Endpoint to list and revoke approvals; separate dashboard drawer entry; no browser extension.
+- New: every signed-in user can open **Settings → Content approvals** below Playback to view saved series by name and approval date, revoke one series, or revoke all after an explicit confirmation. No administrator privileges or developer console needed.
+- Per-user API endpoints for details and bulk revocation; legacy list/revoke helpers remain available; administrator dashboard entry remains informational.
 - No universal server playback veto. Native/external/remote players, casting, native fullscreen and non-web playback paths need separate testing. This is a *personal confirmation reminder*, not a security control. API check failure deliberately fails open and logs a warning.
+
+## Update from 1.1.0.0
+
+Stop Jellyfin. Back up the existing plugin directory and the existing Adult Content Guard
+configuration XML. Move the old version's directory outside the plugins directory, then
+extract the 1.2 binary release into a new versioned folder. **Do not delete the configuration
+XML** under plugins/configurations. The plugin GUID and stored approvals schema are unchanged.
+Rerun the updated activation script using the **1.2 source** to update the web JavaScript
+and bump its cache-busting version. Restart Jellyfin, hard-refresh browsers and force-close/reopen
+the iOS app. Keep your previous binary and web backup for rollback.
 
 ## Quick install (binary)
 
-The separate release `AdultContentGuard-1.1.0.0.zip` contains the compiled plugin DLL and local
+The separate release `AdultContentGuard-1.2.0.0.zip` contains the compiled plugin DLL and local
 `meta.json` only, at the ZIP root. It does **not** contain Jellyfin server DLLs or change the web UI by itself.
 
 1. Stop Jellyfin completely. Back up your data/config directory.
 2. Move the previous AdultContentGuard plugin folder **outside** the plugins directory (do not leave the old DLL in another scanned folder).
    Keep the existing plugins/configurations XML. The GUID is unchanged so settings can carry over.
-3. Make a new `AdultContentGuard_1.1.0.0` folder in the active Jellyfin plugins directory.
+3. Make a new `AdultContentGuard_1.2.0.0` folder in the active Jellyfin plugins directory.
 4. Extract the two files from the binary release ZIP into it. Do not extract the source ZIP here.
-5. Start Jellyfin. Confirm Adult Content Guard is Active, version 1.1.0.0.
+5. Start Jellyfin. Confirm Adult Content Guard is Active, version 1.2.0.0.
    There should also be an Adult Content Guard link in the dashboard's Plugins sidebar section.
 6. Confirm that visiting `https://YOUR-SERVER[/base]/AdultContentGuard/ClientScript`
    returns JavaScript text (HTTP 200). This confirms the API controller and embedded asset load.
@@ -75,7 +86,7 @@ Repeated installs update the same marked script block and do not duplicate the p
 
 ```html
 <!-- AdultContentGuard:begin -->
-<script src="adult-content-guard.js?v=1.1.0"></script>
+<script src="adult-content-guard.js?v=1.2.0"></script>
 <!-- AdultContentGuard:end -->
 ```
 
@@ -102,10 +113,39 @@ since activation they are preserved. If you edited manually, reverse the three s
 or restore the saved backups. Only then remove/disable the DLL if desired. Restart
 and hard-refresh. To preserve remembered approvals, keep the plugin configuration XML.
 
+## Manage approvals as a user
+
+1. Open your own Jellyfin profile/avatar menu, then **Settings**.
+2. Select **Content approvals** below Playback.
+3. A dialog lists your saved series with their approval date. Use **Revoke** next to one
+   series. The warning returns the next time you request flagged content from that series.
+4. Choose **Revoke all approvals** and then **Confirm revoke all** to clear your own list.
+   **Cancel** does nothing. If a request fails, the dialog shows the failure instead of
+   removing the entry as if the change succeeded.
+5. Use **Refresh** to retrieve changes made on another device. Close and reopen the dialog
+   also fetches the server again. A removed/inaccessible series is listed without exposing
+   its title and can still be revoked. Other accounts remain untouched.
+
+The integration inserts a button into Jellyfin Web 12.4's Settings page using the
+verified page ID and Playback settings class; a MutationObserver handles web navigation.
+If the interface changes in a future Jellyfin release, its selector may need updating.
+The settings action is intentionally hidden while viewing another user's settings.
+The official iOS app uses the same server-hosted web interface. The 1.1 playback flow
+was user-confirmed on iOS; the new 1.2 management UI needs device testing.
+
+Debugging: from the signed-in web console, `AdultContentGuard.version` should be
+`1.2.0`. `AdultContentGuard.openManager()` opens the same dialog and
+`await AdultContentGuard.listApprovalDetails()` lists named approvals without altering them.
+The older `listApprovals()` and `revoke(seriesId)` helpers remain unchanged.
+No raw access token needs to be printed or copied.
+
+A per-series three-dot-menu action, administrator settings form and fully automatic
+Web activation are not included in this release.
+
 ## Testing on your server
 
 1. In Jellyfin Web (desktop browser), open F12 → Console. Look for
-   `[Adult Content Guard] 1.1 registered` or run `AdultContentGuard.registered`.
+   `[Adult Content Guard] 1.2 registered` or run `AdultContentGuard.registered`.
    If it is undefined, inspect index/config loading and cache; do not assume the prompt is working.
 2. Add the tag `adult` to a **test series** in Jellyfin's Edit Metadata UI. The default
    exact tag rule is case-insensitive. Play one of its episodes.
@@ -113,10 +153,11 @@ and hard-refresh. To preserve remembered approvals, keep the plugin configuratio
    It should play once. Stop and play another episode; confirm the prompt reappears.
 4. Now check the checkbox and press Yes. Play another episode, including through auto-next.
    Confirm no prompt. Test a second account: the prompt should still appear.
-5. In console, run `await AdultContentGuard.listApprovals()` to see your saved series IDs.
-   To revoke one, run `await AdultContentGuard.revoke("SERIES_ID")`.
-   `await AdultContentGuard.check("EPISODE_ID")` checks without initiating playback.
-   This uses the signed-in client's API session; never paste access tokens into chat.
+5. Open your Settings → Content approvals. Confirm the saved series name appears.
+   Revoke it and confirm a warning returns. Save approval again and test Revoke all
+   (including cancel before confirmation). Verify another user's saved approvals remain.
+   For troubleshooting, `await AdultContentGuard.check("EPISODE_ID")` checks without
+   initiating playback. Never paste access tokens into chat.
 6. Repeat on your official iOS app, including Resume and auto-next. Play an ordinary
    untagged video and make sure it proceeds normally.
 
@@ -161,21 +202,21 @@ py -3 tools/package.py
 
 The Python packaging script reads the project version and target ABI, and writes the
 DLL and generated meta.json as flat ZIP entries. Do not include server-owned Jellyfin
-assemblies from the server or NuGet runtime. Output `dist/AdultContentGuard-1.1.0.0.zip`.
+assemblies from the server or NuGet runtime. Output `dist/AdultContentGuard-1.2.0.0.zip`.
 
 ## Optional: host your own repository
 
 You don't need a public repository for manual development. If you want the catalog,
 host the compiled release ZIP on a reachable private web server or GitHub Release, e.g.
-a release with tag v1.1.0.0. The repository must serve the final manifest and file
+a release with tag v1.2.0.0. The repository must serve the final manifest and file
 without requiring an interactive sign-in. Generate a matching manifest with the real URL:
 
 ```powershell
-py -3 tools/package.py --source-url "https://YOUR-HOST/releases/AdultContentGuard-1.1.0.0.zip" --owner "YOUR-NAME"
+py -3 tools/package.py --source-url "https://YOUR-HOST/releases/AdultContentGuard-1.2.0.0.zip" --owner "YOUR-NAME"
 ```
 
 To generate a manifest for the supplied already-built binary release ZIP instead of
-rebuilding, add `--existing-zip PATH/AdultContentGuard-1.1.0.0.zip` to that command.
+rebuilding, add `--existing-zip PATH/AdultContentGuard-1.2.0.0.zip` to that command.
 The tool then verifies the local metadata and hashes that file without rewriting it.
 
 Replace the illustrative host with your actual reachable URL. Upload the ZIP used/generated
@@ -208,6 +249,6 @@ to camelCase because Jellyfin itself defaults to PascalCase.
 - Template: https://github.com/jellyfin/jellyfin-plugin-template
 
 Automated JS tests use mocked API responses and DOM, not a real iOS device.
-Run `npm install --no-save jsdom` then `node --test tests/interceptor.test.cjs`.
+Run `npm install --no-save jsdom` then `node --test tests/*.test.cjs`.
 Run `python3 -m unittest discover -s tests -v` for activation/rollback tests.
 See TEST-RESULTS.md for what was actually verified.

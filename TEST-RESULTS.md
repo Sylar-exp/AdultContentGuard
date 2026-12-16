@@ -1,46 +1,49 @@
-# Verification — 2026-12-16
+# Verification — 1.2.0.0 — 2026-12-16
 
 ## Verified
 
-- .NET SDK 10.0.405: Release build targeting net10.0 with actual NuGet
-  Jellyfin.Controller and Jellyfin.Model 12.4.0 packages: **0 errors, 0 warnings**.
-- Exact upstream Web 12.4 source inspected: the factory contract is a window-bound
-  async function returning a class with type preplayintercept. It receives
-  ServerConnections and playbackManager; rejecting intercept() cancels the attempt.
-- Installed the final compiled ZIP in an isolated official Jellyfin Server 12.4.0
-  Linux instance. Log: Loaded plugin: Adult Content Guard 1.1.0.0.
-  Authenticated GET Plugins returned Active, version 1.1.0.0.
-- Actual Web 12.4 web root activated. Server returned HTTP 200 for patched web/index.html,
-  web/config.json, and the embedded /AdultContentGuard/ClientScript endpoint.
-- Live authenticated server API, synthetic TV series and episodes: series tag adult
-  triggered the warning on episode despite no episode tag; check resolved real series ID.
-  POST approval succeeded; second episode no longer required confirmation. GET approval
-  listed series. DELETE approval restored required confirmation on second episode.
-  The plugin wrote its configuration XML. These checks do not depend on mocked server.
-- Node/jsdom: 7 passed. No rejects promise; Yes without save prompts again; Yes with
-  save submits server series ID, skips next warning, and can revoke; ordinary media
-  not prompted; movie without series checkbox; check outage fails open; failed save
-  doesn't cancel approved playback. JS syntax passed.
-- Python: 2 activation tests passed (idempotent install/update/remove with unrelated
-  config preservation and invalid-config refusal); tested the patch against the
-  actual 12.4 web installation. Manifest generator validated MD5 and GUID against
-  the packaged binary ZIP.
+- .NET SDK 10.0.405: Release build targeting net10.0 against Jellyfin.Controller
+  and Jellyfin.Model 12.4.0: **0 errors, 0 warnings**.
+- Actual upstream Web 12.4 plugin manager, playback manager and personal settings
+  source inspected. Settings insertion uses the existing personal settings page
+  ID and Playback settings selector. Original pre-play plugin contract preserved.
+- Installed a compiled 1.2.0.0 DLL in an isolated official Jellyfin Server 12.4.0
+  Linux instance. Authenticated GET Plugins returned Active, version 1.2.0.0.
+  Web activation, patched index, config and embedded ClientScript returned HTTP 200.
+- Live server API using a synthetic TV series and two authenticated accounts
+  (including a non-administrator): approval remains per-user, details returns the
+  actual series name, available status and UTC date, legacy list still works.
+  Single and bulk revoke remove only the requesting user's approvals even when
+  another userId is supplied as a query parameter. Revocation restores the warning;
+  a second user's approval is unchanged. Bulk revoke is idempotent.
+  Unauthenticated details and bulk requests returned HTTP 401.
+- Actual headless Chromium, mobile-sized 390x844 viewport, on the isolated
+  Jellyfin Web 12.4 server: authentic login, real plugin registration, personal
+  Settings Content approvals entry appeared, opened manager, displayed saved
+  ACG Test Series with date, revoked it and displayed the empty state, closed manager.
+  This is a browser integration check, not a physical iOS or Chrome device test.
+- Node/jsdom: **15 passed** across playback and management tests. Existing Yes/No,
+  optional remember, movie/ordinary video, fail-open, failed save behavior preserved.
+  New tests cover settings insertion/remount, viewing another user's settings,
+  safe title rendering, unavailable entries, refresh, individual and bulk revoke
+  with confirmation/cancellation, request failure and account switching.
+- Python unittest: **2 passed**, activation install/update/remove and invalid
+  config refusal. Final packaged binary ZIP contains just DLL and meta.json.
 
 ## Not yet verified
 
-- Physical browser playback / actual iOS device. Attempted a headless Chromium integration
-  run but the installed Chromium launcher had no executable, and the replacement browser
-  download was blocked. The live server API and mocked client tests passed, but the
-  whole browser play action and iOS playback handoff have not been exercised.
-- Remote players, native fullscreen, casting/SyncPlay, or other Web versions.
-- Per-user isolation across multiple logged-in user sessions was not live-tested;
-  the API uses the real authenticated user claim and stores approvals by user/series.
-- Repository is not hosted. The local meta.json is real; generate and host the catalog
-  manifest after deciding the release ZIP's URL.
+- User confirmed the earlier 1.1.0.0 playback checklist on official iOS.
+  New management UI on the physical iOS app, desktop Chrome, full browser
+  playback and remote/native/casting/SyncPlay paths still require device testing.
+- Other versions of Jellyfin Web or future changes to the personal settings page.
+- No hosted catalog manifest is supplied. Local metadata is included; use the
+  packaging tool to generate a manifest when a real host URL is known.
 
-## Design choices
+## Design choices and limitations
 
-Single Yes/No modal with unchecked optional checkbox, rather than a second native
-confirm dialog. Uses a reversible server-side Web root patch instead of third-party
-script injector or client modifications. Plugin is a warning, not security enforcement:
-if its API fails, the client logs the failure and permits ordinary playback.
+The management UI is in the personal Settings menu rather than the dashboard
+or the series three-dot menu. Individual removal is immediate, bulk removal
+requires confirmation. The same plugin GUID and persisted approval XML schema
+are retained. Web activation is explicit and reversible, not automatic.
+The existing playback check remains fail-open: this is an advisory reminder,
+not a security or parental-control enforcement mechanism.
