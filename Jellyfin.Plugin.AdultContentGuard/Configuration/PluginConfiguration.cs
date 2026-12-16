@@ -1,0 +1,36 @@
+using MediaBrowser.Model.Plugins;
+
+namespace Jellyfin.Plugin.AdultContentGuard.Configuration;
+
+/// <summary>Persistent plugin settings and per-user series approvals.</summary>
+public sealed class PluginConfiguration : BasePluginConfiguration
+{
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>Ratings which should trigger a confirmation. Empty means ratings are not used.</summary>
+    public string[] TriggerRatings { get; set; } = ["NC-17", "TV-MA", "XXX"];
+
+    /// <summary>Case-insensitive tags which should trigger a confirmation.</summary>
+    public string[] TriggerTags { get; set; } = ["adult", "explicit", "18+", "pornographic"];
+
+    /// <summary>Optional phrase matched against the item's name. Avoid broad terms.</summary>
+    public string[] TriggerNameKeywords { get; set; } = [];
+
+    public string WarningText { get; set; } =
+        "This title has been marked as containing adult content. Do you want to continue?";
+
+    public bool AskToRememberSeriesApproval { get; set; } = true;
+
+    public List<SeriesApproval> SeriesApprovals { get; set; } = [];
+
+    public PluginConfiguration()
+    {
+    }
+}
+
+public sealed class SeriesApproval
+{
+    public Guid UserId { get; set; }
+    public Guid SeriesId { get; set; }
+    public DateTime ApprovedUtc { get; set; }
+}

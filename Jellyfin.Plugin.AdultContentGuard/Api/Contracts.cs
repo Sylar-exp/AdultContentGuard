@@ -1,0 +1,24 @@
+using System.Text.Json.Serialization;
+
+namespace Jellyfin.Plugin.AdultContentGuard.Api;
+
+// Jellyfin's default API serializer emits PascalCase. Pin the plugin's own wire
+// contract explicitly so the JavaScript client (and external callers) agree.
+public sealed record GuardCheckResponse(
+    [property: JsonPropertyName("requiresConfirmation")] bool RequiresConfirmation,
+    [property: JsonPropertyName("seriesAlreadyApproved")] bool SeriesAlreadyApproved,
+    [property: JsonPropertyName("itemId")] Guid ItemId,
+    [property: JsonPropertyName("seriesId")] Guid? SeriesId,
+    [property: JsonPropertyName("itemName")] string ItemName,
+    [property: JsonPropertyName("officialRating")] string? OfficialRating,
+    [property: JsonPropertyName("matchedReasons")] string[] MatchedReasons,
+    [property: JsonPropertyName("warningText")] string WarningText,
+    [property: JsonPropertyName("canRememberSeries")] bool CanRememberSeries);
+
+public sealed record ApprovalRequest(
+    [property: JsonPropertyName("seriesId")] Guid SeriesId,
+    [property: JsonPropertyName("approved")] bool Approved);
+
+public sealed record ApprovalResponse(
+    [property: JsonPropertyName("saved")] bool Saved,
+    [property: JsonPropertyName("seriesId")] Guid SeriesId);

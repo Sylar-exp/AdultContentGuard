@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Adult Content Guard</title></head>
+<body>
+<div id="AdultContentGuardConfigPage" data-role="page" class="page type-interior">
+  <div data-role="content"><div class="content-primary">
+    <h2>Adult Content Guard 1.1</h2>
+    <p>The server plugin checks the episode and series metadata, and stores approvals per user and series.
+    Jellyfin Web must also be activated; see README.md in the source package.</p>
+    <h3>Detection settings</h3>
+    <p>Stop the server, edit the plugin configuration XML under the Jellyfin plugins/configurations directory,
+    then restart. Tag a series or episode <code>adult</code> to exercise the default rule.
+    Mature ratings may reflect language or violence rather than sexual content.</p>
+    <h3>Saved approvals</h3>
+    <p>Use the in-playback checkbox to skip subsequent warnings for the current account.
+    From a browser with the web interceptor activated, run <code>AdultContentGuard.listApprovals()</code>
+    and <code>AdultContentGuard.revoke("series-guid")</code> in the developer console.</p>
+    <p>This is a confirmation reminder, not a parental-control restriction.
+    The API can be unavailable, and other clients may bypass it.</p>
+    <h3>Manual installation</h3>
+    <p>A repository-details error is expected until a configured repository manifest lists this plugin.
+    This dashboard page does not require publishing the plugin to a public repository.</p>
+  </div></div>
+</div>
+</body>
+</html>
