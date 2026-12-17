@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.6.1.0",
+        "changelog": "IMPORTANT \u2014 Upgrading from v1.6.0.0 or earlier with legacy Web activation: Windows users must temporarily start Jellyfin as administrator for one-time legacy reference cleanup (Dashboard > Adult Content Guard > Clean up legacy Web files; then restart normally). Clean installs need no elevation. Replaces startup Web file modification with read-only HTTP response middleware, automatically injects the current embedded client and preserves all saved approvals/preferences.",
+        "targetAbi": "12.4.0.0",
+        "timestamp": "2026-12-17T19:18:17Z",
+        "sourceUrl": "https://github.com/Sylar-exp/AdultContentGuard/releases/download/v1.6.1.0/AdultContentGuard-1.6.1.0.zip",
+        "checksum": "050556bdbc777e850423f0526cca53af"
+      },
+      {
         "version": "1.6.0.0",
         "changelog": "Adds explicit account-wide warning opt-out, a personal setting to re-enable the guard, and administrator policy for account opt-outs; preserves existing series approvals.",
         "targetAbi": "12.4.0.0",
