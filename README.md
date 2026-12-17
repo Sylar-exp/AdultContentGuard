@@ -30,6 +30,7 @@ permissions on Program Files.
    and reopen the iOS app. Verify that the status says **Active — request-time
    middleware**, no legacy references remain, and the browser console returns
    `AdultContentGuard.version === "1.6.1"`.
+   
 To be safe; ensure you are never running as admin to install or update any plugins, follow in simple:
 1. Install v1.6.1.0 while running Jellyfin normally.
 2. Restart Jellyfin.
