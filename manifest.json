@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.6.0.0",
+        "changelog": "Adds explicit account-wide warning opt-out, a personal setting to re-enable the guard, and administrator policy for account opt-outs; preserves existing series approvals.",
+        "targetAbi": "12.4.0.0",
+        "timestamp": "2026-12-17T08:23:17Z",
+        "sourceUrl": "https://github.com/Sylar-exp/AdultContentGuard/releases/download/v1.6.0.0/AdultContentGuard-1.6.0.0.zip",
+        "checksum": "4393e7fe5fea43d25f6296b00b876a23"
+      },
+      {
         "version": "1.5.0.0",
         "changelog": "Adds series More-menu approvals, administrator detection settings, opt-in backed-up Web activation and repository history support.",
         "targetAbi": "12.4.0.0",
