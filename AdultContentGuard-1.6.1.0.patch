@@ -1,0 +1,1728 @@
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+index 5def00d..08b61bf 100644
+--- a/.github/workflows/release.yml
++++ b/.github/workflows/release.yml
+@@ -108,6 +108,7 @@ jobs:
+           npm install --no-save --no-package-lock jsdom@31.3.0
+           node --test tests/*.test.cjs
+           python -m unittest discover -s tests -v
++          dotnet run --project tests/WebTransform.Tests/WebTransform.Tests.csproj --configuration Release
+ 
+       - name: Generate compiled plugin ZIP
+         shell: bash
+@@ -216,10 +217,13 @@ jobs:
+             --source-url "$url" --owner "$GITHUB_REPOSITORY_OWNER" \
+             --manifest-history "$work/history.json" --output "$work/catalog"
+ 
++          # Surface the same version-specific migration note in GitHub Releases and Jellyfin's catalog.
++          jq -er --arg version "$VERSION" '.[] | select(.guid == "a0a4f982-1d2d-4f47-8e21-bc0e55b2a190") | .versions[] | select(.version == $version) | .changelog' "$work/catalog/manifest.json" > "$work/release-notes.md"
++
+           case "$publish_action" in
+             create)
+               gh release create "$RELEASE_TAG" "$built" --repo "$GITHUB_REPOSITORY" \
+-                --verify-tag --title "Adult Content Guard $VERSION" --generate-notes
++                --verify-tag --title "Adult Content Guard $VERSION" --notes-file "$work/release-notes.md"
+               ;;
+             upload)
+               # No --clobber: fail if another process already uploaded the filename.
+diff --git a/BUILDING-WINDOWS.md b/BUILDING-WINDOWS.md
+index b63cc66..1ea8c3f 100644
+--- a/BUILDING-WINDOWS.md
++++ b/BUILDING-WINDOWS.md
+@@ -1,18 +1,18 @@
+-# Windows build and use — v1.6.0.0
++# Windows build and use — v1.6.1.0
+ 
+-Use the same Visual Studio installation that built the previous release.
+-Open Jellyfin.Plugin.AdultContentGuard/Jellyfin.Plugin.AdultContentGuard.csproj,
+-restore NuGet and build Release (net10.0, Jellyfin.Controller and Jellyfin.Model 12.4.0).
++Use Visual Studio with the .NET 10 SDK. Open the plugin csproj, restore NuGet
++(Jellyfin.Controller and Jellyfin.Model 12.4.0), and build Release.
+ 
+-From Developer PowerShell in the source root:
++```powershell
++dotnet build Jellyfin.Plugin.AdultContentGuard/Jellyfin.Plugin.AdultContentGuard.csproj -c Release
++py -3 tools/package.py
++```
+ 
+-    dotnet build Jellyfin.Plugin.AdultContentGuard/Jellyfin.Plugin.AdultContentGuard.csproj -c Release
+-    py -3 tools/package.py
++Install the generated binary ZIP and restart Jellyfin. Web integration now loads
++automatically through HTTP middleware. No Python, write permission to Program
++Files, or permanent administrator privileges are needed for normal use.
+ 
+-Python 3.10+ is optional for packaging and the fallback manual activation tool.
+-Install the provided binary ZIP and use Dashboard → Adult Content Guard →
+-Activate / repair Web to use the embedded script without Python.
+-The server service account needs write access to its configured Web files.
+-The dashboard startup-repair checkbox is opt-in.
+-Node.js is optional only for client development/testing.
+-See README.md for installation, activation, rollback, repository manifest and testing.
++**Older activated installations:** temporarily run Jellyfin as administrator
++for one-time cleanup under Dashboard → Adult Content Guard → Clean up legacy
++Web files. Restart normally afterward. Clean installations need no elevation.
++See README.md and CHANGELOG.md for the exact migration procedure.
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+new file mode 100644
+index 0000000..9d3409c
+--- /dev/null
++++ b/CHANGELOG.md
+@@ -0,0 +1,34 @@
++# Changelog
++
++## 1.6.1.0 — Permission-free Web loading
++
++**IMPORTANT UPGRADE NOTICE — Windows installations that used the old Web
++activation in v1.6.0.0 or earlier must temporarily run Jellyfin as administrator
++for one-time legacy cleanup.** Update to 1.6.1.0, open Dashboard → Adult Content
++Guard → **Clean up legacy Web files**, confirm, then restart Jellyfin normally.
++If the previous references were already removed or this is a clean install,
++elevation is not required. This is a migration step only; never run Jellyfin
++permanently elevated. The middleware can normalize old references in memory
++even before cleanup, but remove the on-disk references before uninstalling.
++
++- Request-time ASP.NET Core middleware replaces startup Web file writes.
++- Automatically injects the embedded client and registration in returned Web
++  documents; works with read-only Web installations.
++- Handles configured base URLs, full representations, conditional requests,
++  HEAD responses and cache validators without changing unrelated assets.
++- Normalizes known legacy script references and duplicate registration.
++- Replaces repair controls with read-only integration status and an explicit,
++  backed-up, one-time legacy cleanup action.
++- Preserves all existing user and series approvals and detection settings.
++- Adds Web transformation tests to the release workflow; publishes the migration
++  note in GitHub Release notes and Jellyfin's repository changelog.
++
++## 1.6.0.0
++
++Account-wide warning opt-out, re-enable under personal Content approvals,
++administrator opt-out policy, existing per-series approvals preserved.
++
++## 1.5.0.0
++
++Series menu approval management, administrator detection settings, backed-up
++legacy Web activation and repository history support.
+diff --git a/Jellyfin.Plugin.AdultContentGuard/Api/AdminController.cs b/Jellyfin.Plugin.AdultContentGuard/Api/AdminController.cs
+index 96304fd..0b5c566 100644
+--- a/Jellyfin.Plugin.AdultContentGuard/Api/AdminController.cs
++++ b/Jellyfin.Plugin.AdultContentGuard/Api/AdminController.cs
+@@ -7,7 +7,7 @@ using Microsoft.AspNetCore.Mvc;
+ 
+ namespace Jellyfin.Plugin.AdultContentGuard.Api;
+ 
+-/// <summary>Admin-only settings and explicit server-local Web activation. No approval records are exposed.</summary>
++/// <summary>Admin-only settings, runtime status and explicit legacy cleanup. No approval records are exposed.</summary>
+ [ApiController]
+ [Authorize(Policy = Policies.RequiresElevation)]
+ [Route("AdultContentGuard/Admin")]
+@@ -33,7 +33,7 @@ public sealed class AdminController : ControllerBase
+         var plugin = Plugin.Instance;
+         if (plugin is null) return StatusCode(503);
+         if (request.Enabled is null || request.AskToRememberSeriesApproval is null ||
+-            request.MaintainWebActivation is null || string.IsNullOrWhiteSpace(request.WarningText) ||
++            string.IsNullOrWhiteSpace(request.WarningText) ||
+             request.WarningText.Length > 1000 || !ValidRules(request.TriggerRatings) ||
+             !ValidRules(request.TriggerTags) || !ValidRules(request.TriggerNameKeywords))
+             return BadRequest("Settings require all fields, a warning of 1–1000 characters, and up to 100 nonempty single-line entries per rule list (max 128 characters each).");
+@@ -47,7 +47,8 @@ public sealed class AdminController : ControllerBase
+             config.AskToRememberSeriesApproval = request.AskToRememberSeriesApproval.Value;
+             // A cached v1.5 dashboard doesn't send this field; preserve the current policy.
+             config.AllowUserOptOut = request.AllowUserOptOut ?? config.AllowUserOptOut;
+-            config.MaintainWebActivation = request.MaintainWebActivation.Value;
++            // Ignore cached legacy dashboard writes. Middleware never needs startup file repair.
++            config.MaintainWebActivation = false;
+             config.TriggerRatings = Normalize(request.TriggerRatings!);
+             config.TriggerTags = Normalize(request.TriggerTags!);
+             config.TriggerNameKeywords = Normalize(request.TriggerNameKeywords!);
+@@ -67,36 +68,30 @@ public sealed class AdminController : ControllerBase
+         return Ok(plugin.Activation.Status());
+     }
+ 
++    // Old cached dashboards cannot activate or deactivate by editing files.
+     [HttpPost("Web/Activate")]
+-    public ActionResult<ActivationStatus> ActivateWeb()
++    [HttpPost("Web/Remove")]
++    public ActionResult<ActivationStatus> DeprecatedWebAction()
+     {
+         if (!IsUser) return Unauthorized();
+         var plugin = Plugin.Instance;
+         if (plugin is null) return StatusCode(503);
+-        lock (plugin)
++        return Conflict(plugin.Activation.Status() with
+         {
+-            var result = plugin.Activation.Apply(true);
+-            return result.Active ? Ok(result) : Conflict(result);
+-        }
++            Message = "Web integration is now automatic. Reload this configuration page. Use the explicit legacy cleanup action only for old on-disk references."
++        });
+     }
+ 
+-    [HttpPost("Web/Remove")]
+-    public ActionResult<ActivationStatus> RemoveWeb()
++    [HttpPost("Web/CleanupLegacy")]
++    public ActionResult<ActivationStatus> CleanupLegacy()
+     {
+         if (!IsUser) return Unauthorized();
+         var plugin = Plugin.Instance;
+         if (plugin is null) return StatusCode(503);
+         lock (plugin)
+         {
+-            // Disable startup repair before removing the patch (even if Web is read-only).
+-            var config = plugin.Configuration.Copy();
+-            if (config.MaintainWebActivation)
+-            {
+-                config.MaintainWebActivation = false;
+-                plugin.UpdateConfiguration(config);
+-            }
+-            var result = plugin.Activation.Apply(false);
+-            return result.Mode == "inactive" ? Ok(result) : Conflict(result);
++            var result = plugin.Activation.CleanupLegacy();
++            return result.LegacyFilesPresent == false ? Ok(result) : Conflict(result);
+         }
+     }
+ 
+@@ -119,5 +114,5 @@ public sealed record AdminSettings(
+     [property: JsonPropertyName("allowUserOptOut")] bool? AllowUserOptOut)
+ {
+     public static AdminSettings From(PluginConfiguration c) => new(c.Enabled, c.AskToRememberSeriesApproval,
+-        c.TriggerRatings ?? [], c.TriggerTags ?? [], c.TriggerNameKeywords ?? [], c.WarningText, c.MaintainWebActivation, c.AllowUserOptOut);
++        c.TriggerRatings ?? [], c.TriggerTags ?? [], c.TriggerNameKeywords ?? [], c.WarningText, false, c.AllowUserOptOut);
+ }
+diff --git a/Jellyfin.Plugin.AdultContentGuard/Api/ContentGuardController.cs b/Jellyfin.Plugin.AdultContentGuard/Api/ContentGuardController.cs
+index d36bbce..121d0cb 100644
+--- a/Jellyfin.Plugin.AdultContentGuard/Api/ContentGuardController.cs
++++ b/Jellyfin.Plugin.AdultContentGuard/Api/ContentGuardController.cs
+@@ -21,7 +21,7 @@ public sealed class ContentGuardController(ILibraryManager libraryManager) : Con
+         var stream = typeof(ContentGuardController).Assembly.GetManifestResourceStream(
+             "Jellyfin.Plugin.AdultContentGuard.Web.adult-content-guard.js");
+         if (stream is null) return NotFound();
+-        Response.Headers.CacheControl = "no-cache";
++        Response.Headers.CacheControl = "no-store";
+         return File(stream, "application/javascript; charset=utf-8");
+     }
+ 
+diff --git a/Jellyfin.Plugin.AdultContentGuard/Configuration/PluginConfiguration.cs b/Jellyfin.Plugin.AdultContentGuard/Configuration/PluginConfiguration.cs
+index b11a153..cd6f864 100644
+--- a/Jellyfin.Plugin.AdultContentGuard/Configuration/PluginConfiguration.cs
++++ b/Jellyfin.Plugin.AdultContentGuard/Configuration/PluginConfiguration.cs
+@@ -27,7 +27,7 @@ public sealed class PluginConfiguration : BasePluginConfiguration
+     /// <summary>Accounts that chose to skip all guard prompts, independent of series approvals.</summary>
+     public List<Guid> UsersWithGuardDisabled { get; set; } = [];
+ 
+-    /// <summary>Opt-in only: maintain the plugin web bootstrap at server startup.</summary>
++    /// <summary>Legacy XML field retained for downgrade compatibility. Never used to write Web files in v1.6.1.</summary>
+     public bool MaintainWebActivation { get; set; } = false;
+ 
+     public List<SeriesApproval> SeriesApprovals { get; set; } = [];
+diff --git a/Jellyfin.Plugin.AdultContentGuard/Configuration/configPage.html b/Jellyfin.Plugin.AdultContentGuard/Configuration/configPage.html
+index b037cbe..29ce1e3 100644
+--- a/Jellyfin.Plugin.AdultContentGuard/Configuration/configPage.html
++++ b/Jellyfin.Plugin.AdultContentGuard/Configuration/configPage.html
+@@ -5,7 +5,7 @@
+ <div id="AdultContentGuardConfigPage" data-role="page" class="page type-interior">
+   <div data-role="content"><div class="content-primary" style="max-width:760px">
+     <h2>Adult Content Guard</h2>
+-    <p>Version 1.6.0.0 · Playback confirmation and per-user series approvals.</p>
++    <p>Version 1.6.1.0 · Playback confirmation and per-user series approvals.</p>
+     <form id="acgAdminForm">
+       <fieldset id="acgAdminFields" disabled style="border:0;margin:0;padding:0">
+         <h3>Playback and detection</h3>
+@@ -32,23 +32,21 @@
+           <label for="acgWarning">Confirmation message</label>
+           <textarea id="acgWarning" rows="3" maxlength="1000" required style="display:block;width:100%;box-sizing:border-box;background:transparent;color:inherit;border:1px solid #888;border-radius:4px;padding:.65em;font:inherit"></textarea>
+         </div>
+-        <h3>Web integration</h3>
+-        <p><label><input id="acgMaintain" type="checkbox"> Apply or repair Web activation on server startup</label></p>
+-        <p class="fieldDescription">Opt-in only. Updates the server's Web index and plugin list using backups. Requires write permissions and Jellyfin Web 12.4. Your existing webroot edits outside the plugin markers are preserved.</p>
+         <button is="emby-button" type="submit" class="raised button-submit block emby-button">Save settings</button>
+       </fieldset>
+     </form>
+     <p id="acgAdminStatus" role="status" aria-live="polite"></p>
+     <div class="verticalSection">
+-      <h3>Web activation status</h3>
++      <h3>Web integration</h3>
+       <p id="acgWebStatus" role="status" aria-live="polite">Checking…</p>
+-      <p>Activate to use the current embedded script without copying JavaScript or running Python. Reload Web clients afterward. Remove activation before disabling or uninstalling the plugin.</p>
+-      <p id="acgBackupInfo" style="overflow-wrap:anywhere"></p>
+-      <div style="display:flex;gap:.7em;flex-wrap:wrap">
+-        <button id="acgActivate" is="emby-button" type="button" class="raised emby-button" disabled>Activate / repair Web</button>
+-        <button id="acgRemove" is="emby-button" type="button" class="raised emby-button" disabled>Remove Web activation</button>
+-        <button id="acgRefresh" is="emby-button" type="button" class="raised emby-button">Refresh status</button>
++      <p>Adult Content Guard is loaded automatically through HTTP response middleware. Normal operation never writes to the Jellyfin Web directory.</p>
++      <div id="acgMigration" hidden>
++        <h4>One-time migration from v1.6.0.0 or earlier</h4>
++        <p>Legacy Web references were found on disk. They are normalized in memory, but must be removed before disabling or uninstalling the plugin. On Windows, temporarily exit Jellyfin, start it as administrator, and use the cleanup button. Then restart normally. New installations do not need elevation.</p>
++        <button id="acgCleanup" is="emby-button" type="button" class="raised emby-button" disabled>Clean up legacy Web files</button>
+       </div>
++      <p id="acgBackupInfo" style="overflow-wrap:anywhere"></p>
++      <p><button id="acgRefresh" is="emby-button" type="button" class="raised emby-button">Refresh status</button></p>
+     </div>
+     <div class="verticalSection">
+       <h3>Personal approvals</h3>
+@@ -68,7 +66,7 @@
+         const webStatus = $('acgWebStatus');
+         const backup = $('acgBackupInfo');
+         const form = $('acgAdminForm');
+-        let session = null, busy = false, loaded = false;
++        let session = null, busy = false, loaded = false, legacy = false;
+         const current = () => {
+             const client = window.ApiClient;
+             return client && client.accessToken() ? { client, token: client.accessToken(),
+@@ -103,8 +101,7 @@
+         const setBusy = value => {
+             busy = value;
+             fieldset.disabled = value || !loaded;
+-            $('acgActivate').disabled = value || !loaded;
+-            $('acgRemove').disabled = value || !loaded;
++            $('acgCleanup').disabled = value || !loaded || !legacy;
+             $('acgRefresh').disabled = value;
+         };
+         function populate(s) {
+@@ -115,13 +112,14 @@
+             $('acgTags').value = (s.triggerTags || []).join('\n');
+             $('acgKeywords').value = (s.triggerNameKeywords || []).join('\n');
+             $('acgWarning').value = s.warningText;
+-            $('acgMaintain').checked = s.maintainWebActivation;
+         }
+         function showWeb(s) {
+-            const labels = { managed: 'Active — embedded script', manual: 'Manual/static activation detected',
+-                outdated: 'Older managed activation', inactive: 'Not installed', partial: 'Partial activation',
+-                unavailable: 'Web files unavailable', error: 'Activation error' };
++            const labels = { runtime: 'Active — request-time middleware', ready: 'Middleware ready',
++                unavailable: 'Web integration unavailable', error: 'Legacy cleanup error' };
+             webStatus.textContent = (labels[s.mode] || 'Unknown') + ' · ' + s.message;
++            legacy = s.legacyFilesPresent === true;
++            $('acgMigration').hidden = !legacy;
++            $('acgCleanup').disabled = busy || !loaded || !legacy;
+             if (s.backupPath) backup.textContent = 'Backup: ' + s.backupPath;
+         }
+         async function load() {
+@@ -144,8 +142,7 @@
+                 enabled: $('acgEnabled').checked, askToRememberSeriesApproval: $('acgRemember').checked,
+                 allowUserOptOut: $('acgAllowOptOut').checked,
+                 triggerRatings: lines('acgRatings'), triggerTags: lines('acgTags'),
+-                triggerNameKeywords: lines('acgKeywords'), warningText: $('acgWarning').value,
+-                maintainWebActivation: $('acgMaintain').checked
++                triggerNameKeywords: lines('acgKeywords'), warningText: $('acgWarning').value
+             };
+             setBusy(true); status.textContent = 'Saving…';
+             try {
+@@ -154,26 +151,19 @@
+             } catch (error) { status.textContent = 'Could not save: ' + error.message; }
+             finally { setBusy(false); }
+         });
+-        async function webAction(action) {
+-            if (busy || !loaded) return;
+-            setBusy(true); webStatus.textContent = 'Working…'; backup.textContent = '';
++        async function cleanLegacy() {
++            if (busy || !loaded || !legacy) return;
++            setBusy(true); webStatus.textContent = 'Cleaning legacy files…'; backup.textContent = '';
+             try {
+-                showWeb(await call('Web/' + action, 'POST'));
+-                if (action === 'Remove') $('acgMaintain').checked = false;
++                showWeb(await call('Web/CleanupLegacy', 'POST'));
+             } catch (error) {
+                 if (error.data && typeof error.data === 'object' && error.data.mode) showWeb(error.data);
+-                else webStatus.textContent = 'Could not change activation: ' + error.message;
+-                // Removal disables startup maintenance even if the filesystem edit fails.
+-                if (action === 'Remove') {
+-                    try { $('acgMaintain').checked = (await call('Settings')).maintainWebActivation; }
+-                    catch { status.textContent = 'Refresh settings before making another change.'; loaded = false; }
+-                }
++                else webStatus.textContent = 'Could not clean up legacy references: ' + error.message;
+             } finally { setBusy(false); }
+         }
+-        $('acgActivate').addEventListener('click', () => void webAction('Activate'));
+-        $('acgRemove').addEventListener('click', () => {
+-            if (window.confirm('Remove the Web integration and disable automatic repair? Saved approvals remain.'))
+-                void webAction('Remove');
++        $('acgCleanup').addEventListener('click', () => {
++            if (window.confirm('Remove old on-disk Adult Content Guard script references? Web files will be backed up; middleware and saved approvals remain active.'))
++                void cleanLegacy();
+         });
+         $('acgRefresh').addEventListener('click', async () => {
+             if (busy) return;
+diff --git a/Jellyfin.Plugin.AdultContentGuard/Jellyfin.Plugin.AdultContentGuard.csproj b/Jellyfin.Plugin.AdultContentGuard/Jellyfin.Plugin.AdultContentGuard.csproj
+index 5e5c2f5..b6ba5ca 100644
+--- a/Jellyfin.Plugin.AdultContentGuard/Jellyfin.Plugin.AdultContentGuard.csproj
++++ b/Jellyfin.Plugin.AdultContentGuard/Jellyfin.Plugin.AdultContentGuard.csproj
+@@ -7,9 +7,9 @@
+     <ImplicitUsings>enable</ImplicitUsings>
+     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+     <NoWarn>$(NoWarn);1591</NoWarn>
+-    <Version>1.6.0</Version>
+-    <AssemblyVersion>1.6.0.0</AssemblyVersion>
+-    <FileVersion>1.6.0.0</FileVersion>
++    <Version>1.6.1</Version>
++    <AssemblyVersion>1.6.1.0</AssemblyVersion>
++    <FileVersion>1.6.1.0</FileVersion>
+   </PropertyGroup>
+   <ItemGroup>
+     <!-- Keep these versions aligned with the Jellyfin server API you run. -->
+diff --git a/Jellyfin.Plugin.AdultContentGuard/Plugin.cs b/Jellyfin.Plugin.AdultContentGuard/Plugin.cs
+index 0974446..193a7d0 100644
+--- a/Jellyfin.Plugin.AdultContentGuard/Plugin.cs
++++ b/Jellyfin.Plugin.AdultContentGuard/Plugin.cs
+@@ -17,8 +17,7 @@ public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
+     {
+         Activation = new WebActivation(applicationPaths, logger);
+         Instance = this;
+-        if (Configuration.MaintainWebActivation)
+-            Activation.Apply(true);
++        // v1.6.1 uses response middleware; never modify Web files at startup.
+     }
+ 
+     public WebActivation Activation { get; }
+diff --git a/Jellyfin.Plugin.AdultContentGuard/PluginServiceRegistrator.cs b/Jellyfin.Plugin.AdultContentGuard/PluginServiceRegistrator.cs
+index 464b9cc..310673e 100644
+--- a/Jellyfin.Plugin.AdultContentGuard/PluginServiceRegistrator.cs
++++ b/Jellyfin.Plugin.AdultContentGuard/PluginServiceRegistrator.cs
+@@ -1,4 +1,6 @@
+ using Jellyfin.Plugin.AdultContentGuard.Api;
++using Jellyfin.Plugin.AdultContentGuard.Web;
++using Microsoft.AspNetCore.Hosting;
+ using MediaBrowser.Controller;
+ using MediaBrowser.Controller.Plugins;
+ using Microsoft.Extensions.DependencyInjection;
+@@ -12,5 +14,6 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
+     {
+         serviceCollection.AddScoped<ContentGuardController>();
+         serviceCollection.AddScoped<AdminController>();
++        serviceCollection.AddTransient<IStartupFilter, WebBootstrapStartupFilter>();
+     }
+ }
+diff --git a/Jellyfin.Plugin.AdultContentGuard/Web/ActivationStatus.cs b/Jellyfin.Plugin.AdultContentGuard/Web/ActivationStatus.cs
+index b36455b..3901ac1 100644
+--- a/Jellyfin.Plugin.AdultContentGuard/Web/ActivationStatus.cs
++++ b/Jellyfin.Plugin.AdultContentGuard/Web/ActivationStatus.cs
+@@ -5,4 +5,7 @@ public sealed record ActivationStatus(
+     [property: JsonPropertyName("mode")] string Mode,
+     [property: JsonPropertyName("active")] bool Active,
+     [property: JsonPropertyName("message")] string Message,
+-    [property: JsonPropertyName("backupPath")] string? BackupPath);
++    [property: JsonPropertyName("backupPath")] string? BackupPath,
++    [property: JsonPropertyName("legacyFilesPresent")] bool? LegacyFilesPresent,
++    [property: JsonPropertyName("indexServed")] bool IndexServed,
++    [property: JsonPropertyName("configServed")] bool ConfigServed);
+diff --git a/Jellyfin.Plugin.AdultContentGuard/Web/WebActivation.cs b/Jellyfin.Plugin.AdultContentGuard/Web/WebActivation.cs
+index c107105..dbd4edb 100644
+--- a/Jellyfin.Plugin.AdultContentGuard/Web/WebActivation.cs
++++ b/Jellyfin.Plugin.AdultContentGuard/Web/WebActivation.cs
+@@ -1,93 +1,81 @@
+-using System.Text;
+-using System.Text.Json;
+-using System.Text.Json.Nodes;
+-using System.Text.RegularExpressions;
+ using MediaBrowser.Common.Configuration;
+ using Microsoft.Extensions.Logging;
+ 
+ namespace Jellyfin.Plugin.AdultContentGuard.Web;
+ 
+-/// <summary>
+-/// Maintains only our marked script block and specific plugin config entry.
+-/// The server's configured web root is the only write target. Explicit admin opt-in.
+-/// </summary>
++/// <summary>Read-only runtime diagnostics; legacy cleanup is an explicitly invoked migration action.</summary>
+ public sealed class WebActivation(IApplicationPaths paths, ILogger logger)
+ {
+-    public const string Key = "AdultContentGuardWebPlugin";
+-    private const string Begin = "<!-- AdultContentGuard:begin -->";
+-    private const string End = "<!-- AdultContentGuard:end -->";
+-    private const string ClientRoute = "../AdultContentGuard/ClientScript";
+-    private static readonly string Version = typeof(WebActivation).Assembly.GetName().Version!.ToString(3);
+-    private static readonly string Block = $"{Begin}\n<script src=\"{ClientRoute}?v={Version}\"></script>\n{End}";
+-    private static readonly Regex Marked = new(Regex.Escape(Begin) + ".*?" + Regex.Escape(End), RegexOptions.Singleline);
+-    // Accept only previous versions of our documented script tag, not extra custom content.
+-    private static readonly Regex Owned = new(@"^\s*<script\s+src=""(?:adult-content-guard\.js|\.\./AdultContentGuard/ClientScript)(?:\?v=[0-9.]+)?""></script>\s*$");
+     private readonly object _gate = new();
++    private int _indexServed;
++    private int _configServed;
+ 
+-    public ActivationStatus Status()
++    public void RecordServed(string kind)
++    {
++        if (kind == "index") Interlocked.Exchange(ref _indexServed, 1);
++        else if (kind == "config") Interlocked.Exchange(ref _configServed, 1);
++    }
++
++    /// <summary>Validate both documents together before injecting either response.</summary>
++    public bool CanTransform()
+     {
+         lock (_gate)
+         {
+-            try
++            try { _ = Read(); return true; }
++            catch (Exception ex)
+             {
+-                var snapshot = Read();
+-                return Describe(snapshot, "Web activation checked.");
++                // Not every request needs a warning in the log. Status exposes the actual reason.
++                logger.LogDebug(ex, "Adult Content Guard Web preflight did not pass.");
++                return false;
+             }
+-            catch (Exception e)
++        }
++    }
++
++    public ActivationStatus Status()
++    {
++        lock (_gate)
++        {
++            try { return Describe(Read()); }
++            catch (Exception ex)
+             {
+-                return new("unavailable", false, e.Message, null);
++                return new("unavailable", false, ex.Message, null, null, false, false);
+             }
+         }
+     }
+ 
+-    public ActivationStatus Apply(bool install)
++    private ActivationStatus Describe(Snapshot snapshot, string? message = null, string? backup = null)
++    {
++        var index = Volatile.Read(ref _indexServed) != 0;
++        var config = Volatile.Read(ref _configServed) != 0;
++        var registered = WebBootstrapMiddleware.Registered;
++        var ready = registered && index && config;
++        var mode = ready ? "runtime" : registered ? "ready" : "unavailable";
++        message ??= ready ? "Current Web index and configuration have been served through the middleware. No Web writes needed."
++            : registered ? "Middleware registered; reload Jellyfin Web to verify both transformed responses."
++            : "Web middleware has not registered. Restart Jellyfin and check server logs.";
++        if (snapshot.Legacy)
++            message += " Legacy on-disk references remain. Perform the one-time cleanup before disabling/uninstalling.";
++        return new(mode, ready, message, backup, snapshot.Legacy, index, config);
++    }
++
++    /// <summary>Remove only recognized legacy references. Never called on normal startup or playback.</summary>
++    public ActivationStatus CleanupLegacy()
+     {
+         lock (_gate)
+         {
+             try
+             {
+-                var abi = typeof(MediaBrowser.Controller.IServerApplicationHost).Assembly.GetName().Version;
+-                if (install && (abi?.Major != 12 || abi.Minor != 4))
+-                    return new("error", false, "Automatic activation is supported only on Jellyfin Server 12.4. Verify Web compatibility before installing.", null);
+                 var old = Read();
+-                var html = old.Html;
+-                if (install)
+-                {
+-                    if (old.Marker is not null)
+-                        html = Marked.Replace(html, _ => Block, 1);
+-                    else
+-                    {
+-                        var head = Regex.Match(html, @"<head(?:\s[^>]*)?>", RegexOptions.IgnoreCase);
+-                        if (!head.Success) throw new InvalidOperationException("Web index.html has no head tag.");
+-                        html = html.Insert(head.Index + head.Length, "\n" + Block + "\n");
+-                    }
+-                    if (!HasKey(old.Plugins)) old.Plugins.Add(Key);
+-                    // Normalize duplicate entries left by a previous manual installation.
+-                    var found = false;
+-                    for (var i = 0; i < old.Plugins.Count;)
+-                    {
+-                        if (IsKey(old.Plugins[i]) && found) old.Plugins.RemoveAt(i);
+-                        else { if (IsKey(old.Plugins[i])) found = true; i++; }
+-                    }
+-                }
+-                else
+-                {
+-                    html = Marked.Replace(html, "");
+-                    for (var i = old.Plugins.Count - 1; i >= 0; i--)
+-                        if (IsKey(old.Plugins[i])) old.Plugins.RemoveAt(i);
+-                }
+-                // Preserve exact bytes / formatting if no semantic change.
+-                var config = old.Config.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n";
+-                var configChanged = !JsonNode.DeepEquals(old.Config, JsonNode.Parse(old.ConfigText));
+-                if (html == old.Html && !configChanged)
+-                    return Describe(Read(), install ? "Already active; no files changed." : "Already removed; no files changed.");
++                if (!old.Legacy) return Describe(old, "No legacy references found; no files changed.");
++                foreach (var file in new[] { old.IndexPath, old.ConfigPath })
++                    if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
++                        throw new InvalidOperationException("Web file is a symbolic link. Clean up manually.");
+ 
+-                // Back up both original files outside the web root before modifying either.
+                 var backupRoot = Path.GetFullPath(Path.Combine(paths.ProgramDataPath, "adult-content-guard-web-backups"));
+                 var relative = Path.GetRelativePath(old.Root, backupRoot);
+                 if (!Path.IsPathRooted(relative) && relative != ".." &&
+                     !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+-                    throw new InvalidOperationException("Backup folder must be outside the web root.");
++                    throw new InvalidOperationException("Backup folder must be outside the Web root.");
+                 var backup = Path.Combine(backupRoot, DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff") + "-" + Guid.NewGuid().ToString("N"));
+                 Directory.CreateDirectory(backup);
+                 File.WriteAllBytes(Path.Combine(backup, "index.html"), old.IndexBytes);
+@@ -96,32 +84,24 @@ public sealed class WebActivation(IApplicationPaths paths, ILogger logger)
+                 var configWritten = false;
+                 try
+                 {
+-                    // Register only after the script exists; unregister before removing it.
+-                    if (!install && configChanged)
++                    // Unregister before removing the old static script reference.
++                    if (old.CleanConfig != old.Config)
+                     {
+-                        ReplaceFile(old.ConfigPath, Encode(config, old.ConfigBytes));
++                        ReplaceFile(old.ConfigPath, WebResponseTransform.Encode(old.CleanConfig, old.ConfigBytes));
+                         configWritten = true;
+                     }
+-                    if (html != old.Html)
++                    if (old.CleanHtml != old.Html)
+                     {
+-                        ReplaceFile(old.IndexPath, Encode(html, old.IndexBytes));
++                        ReplaceFile(old.IndexPath, WebResponseTransform.Encode(old.CleanHtml, old.IndexBytes));
+                         indexWritten = true;
+                     }
+-                    if (install && configChanged)
+-                    {
+-                        ReplaceFile(old.ConfigPath, Encode(config, old.ConfigBytes));
+-                        configWritten = true;
+-                    }
+-                    var state = Describe(Read(), install ? "Web activation applied. Reload Jellyfin Web and reopen the iOS app."
+-                        : "Web activation removed. Reload clients.");
+-                    if (install ? !state.Active : state.Mode != "inactive")
+-                        throw new InvalidOperationException("Activation verification failed.");
+-                    logger.LogInformation("Adult Content Guard Web {Action}; backup: {Backup}", install ? "activated" : "removed", backup);
+-                    return state with { BackupPath = backup };
++                    var cleaned = Read();
++                    if (cleaned.Legacy) throw new InvalidOperationException("Legacy cleanup verification failed.");
++                    logger.LogInformation("Adult Content Guard removed legacy Web references; backup: {Backup}", backup);
++                    return Describe(cleaned, "Legacy references removed. Middleware remains enabled; no elevated permissions needed again.", backup);
+                 }
+                 catch (Exception error)
+                 {
+-                    // Each replacement is atomic; restore any file changed by this operation.
+                     try
+                     {
+                         if (indexWritten) ReplaceFile(old.IndexPath, old.IndexBytes);
+@@ -129,79 +109,43 @@ public sealed class WebActivation(IApplicationPaths paths, ILogger logger)
+                     }
+                     catch (Exception rollback)
+                     {
+-                        logger.LogError(rollback, "Adult Content Guard rollback failed. Restore {Backup}", backup);
+-                        return new("error", false, $"Activation failed; automatic rollback incomplete. Restore the backup. {error.Message}", backup);
++                        logger.LogError(rollback, "Adult Content Guard legacy cleanup rollback failed. Restore {Backup}", backup);
++                        return new("error", false, "Legacy cleanup failed and rollback was incomplete. Restore the backup. " +
++                            error.Message, backup, true, false, false);
+                     }
+-                    logger.LogError(error, "Adult Content Guard activation failed; originals restored");
+-                    return new("error", false, "No activation change retained: " + error.Message, backup);
++                    logger.LogWarning(error, "Adult Content Guard legacy cleanup failed; original Web files retained");
++                    return new("error", false, "Legacy cleanup failed; originals retained. Windows: temporarily run Jellyfin as administrator, then retry. " +
++                        error.Message, backup, true, false, false);
+                 }
+             }
+-            catch (Exception error)
++            catch (Exception ex)
+             {
+-                logger.LogWarning(error, "Adult Content Guard cannot modify Jellyfin Web");
+-                return new("error", false, error.Message, null);
++                logger.LogWarning(ex, "Adult Content Guard could not perform explicit legacy cleanup");
++                return new("error", false, ex.Message, null, null, false, false);
+             }
+         }
+     }
+ 
+-    private static bool IsKey(JsonNode? entry) =>
+-        entry is JsonValue value && value.TryGetValue<string>(out var text) && text == Key;
+-    private static bool HasKey(JsonArray entries) => entries.Any(IsKey);
+-
+     private Snapshot Read()
+     {
+         if (string.IsNullOrWhiteSpace(paths.WebPath)) throw new InvalidOperationException("No configured Jellyfin Web directory.");
+         var root = Path.GetFullPath(paths.WebPath);
+         var index = Path.Combine(root, "index.html");
+         var config = Path.Combine(root, "config.json");
+-        // Do not follow symlinked individual files or replace an unrelated custom script.
+-        foreach (var file in new[] { index, config })
+-        {
+-            if (!File.Exists(file)) throw new FileNotFoundException("Required Web file is missing.", file);
+-            if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+-                throw new InvalidOperationException("Web files are symbolic links; use the manual installation tool.");
+-        }
+-        var indexBytes = File.ReadAllBytes(index);
+-        var configBytes = File.ReadAllBytes(config);
+-        var html = Decode(indexBytes);
+-        var configText = Decode(configBytes);
+-        var cfg = JsonNode.Parse(configText) as JsonObject;
+-        if (cfg?["plugins"] is not JsonArray plugins)
+-            throw new InvalidOperationException("config.json must contain an existing plugins array.");
+-        var match = Marked.Match(html);
+-        if (Regex.Matches(html, Regex.Escape(Begin)).Count != Regex.Matches(html, Regex.Escape(End)).Count ||
+-            Regex.Matches(html, Regex.Escape(Begin)).Count > 1 ||
+-            (html.Contains(Begin, StringComparison.Ordinal) && !match.Success))
+-            throw new InvalidOperationException("Malformed or duplicate activation markers; files left unchanged.");
+-        var marker = match.Success ? match.Value : null;
+-        if (marker is not null && !Owned.IsMatch(marker[Begin.Length..^End.Length]))
+-            throw new InvalidOperationException("Unexpected content inside the activation markers; files left unchanged.");
+-        var outside = Marked.Replace(html, "");
+-        if (outside.Contains("adult-content-guard.js", StringComparison.OrdinalIgnoreCase) ||
+-            outside.Contains(ClientRoute, StringComparison.OrdinalIgnoreCase))
+-            throw new InvalidOperationException("Unmarked Adult Content Guard inclusion found; remove it manually first.");
+-        return new(root, index, config, indexBytes, configBytes, html, configText, cfg, plugins, marker);
+-    }
+-
+-    private static ActivationStatus Describe(Snapshot s, string message)
+-    {
+-        var keys = s.Plugins.Count(IsKey);
+-        if (s.Marker == Block && keys == 1) return new("managed", true, message, null);
+-        if (s.Marker is null && keys == 0) return new("inactive", false, message, null);
+-        if (s.Marker is not null && keys == 1)
++        // Limit memory usage; a normal Jellyfin bootstrap is tiny.
++        static byte[] ReadSmall(string file)
+         {
+-            // A manual static script needs to be updated as a separate step.
+-            var mode = s.Marker.Contains(ClientRoute, StringComparison.Ordinal) ? "outdated" : "manual";
+-            return new(mode, false, message, null);
++            var info = new FileInfo(file);
++            if (info.Length > WebResponseTransform.MaxBytes) throw new InvalidDataException("Web bootstrap too large.");
++            return File.ReadAllBytes(file);
+         }
+-        return new("partial", false, message, null);
+-    }
+-
+-    private static string Decode(byte[] bytes) => Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
+-    private static byte[] Encode(string text, byte[] original)
+-    {
+-        var utf8 = new UTF8Encoding(original.AsSpan().StartsWith(Encoding.UTF8.GetPreamble()));
+-        return [..utf8.GetPreamble(), ..utf8.GetBytes(text)];
++        var indexBytes = ReadSmall(index);
++        var configBytes = ReadSmall(config);
++        var html = WebResponseTransform.Decode(indexBytes);
++        var json = WebResponseTransform.Decode(configBytes);
++        var cleanHtml = WebResponseTransform.Html(html, false);
++        var cleanConfig = WebResponseTransform.Config(json, false);
++        return new(root, index, config, indexBytes, configBytes, html, json, cleanHtml, cleanConfig);
+     }
+ 
+     private static void ReplaceFile(string target, byte[] bytes)
+@@ -217,5 +161,8 @@ public sealed class WebActivation(IApplicationPaths paths, ILogger logger)
+     }
+ 
+     private sealed record Snapshot(string Root, string IndexPath, string ConfigPath, byte[] IndexBytes,
+-        byte[] ConfigBytes, string Html, string ConfigText, JsonObject Config, JsonArray Plugins, string? Marker);
++        byte[] ConfigBytes, string Html, string Config, string CleanHtml, string CleanConfig)
++    {
++        public bool Legacy => CleanHtml != Html || CleanConfig != Config;
++    }
+ }
+diff --git a/Jellyfin.Plugin.AdultContentGuard/Web/WebBootstrapMiddleware.cs b/Jellyfin.Plugin.AdultContentGuard/Web/WebBootstrapMiddleware.cs
+new file mode 100644
+index 0000000..bc43902
+--- /dev/null
++++ b/Jellyfin.Plugin.AdultContentGuard/Web/WebBootstrapMiddleware.cs
+@@ -0,0 +1,129 @@
++using MediaBrowser.Common.Net;
++using MediaBrowser.Controller.Configuration;
++using Microsoft.AspNetCore.Builder;
++using Microsoft.AspNetCore.Hosting;
++using Microsoft.AspNetCore.Http;
++using Microsoft.Extensions.Logging;
++using Microsoft.Extensions.Primitives;
++
++namespace Jellyfin.Plugin.AdultContentGuard.Web;
++
++/// <summary>Install before Jellyfin's static-file middleware; preserve its normal routing and access checks.</summary>
++public sealed class WebBootstrapStartupFilter : IStartupFilter
++{
++    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
++    {
++        app.UseMiddleware<WebBootstrapMiddleware>();
++        WebBootstrapMiddleware.MarkRegistered();
++        next(app);
++    };
++}
++
++/// <summary>Rewrites only successful, server-served Web index and config GET/HEAD responses in memory.</summary>
++public sealed class WebBootstrapMiddleware(RequestDelegate next, ILogger<WebBootstrapMiddleware> logger)
++{
++    private static int _registered;
++    internal static bool Registered => Volatile.Read(ref _registered) != 0;
++    internal static void MarkRegistered() => Interlocked.Exchange(ref _registered, 1);
++
++    private static readonly string[] NegotiationHeaders =
++        ["Accept-Encoding", "If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "If-Range", "Range"];
++
++    public async Task InvokeAsync(HttpContext context, IServerConfigurationManager serverConfiguration)
++    {
++        var activation = Plugin.Instance?.Activation;
++        var request = context.Request;
++        var response = context.Response;
++        var kind = Target(request.Path.Value, serverConfiguration.GetNetworkConfiguration().BaseUrl);
++        if (activation is null || kind is null ||
++            !(HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method)) ||
++            !activation.CanTransform())
++        {
++            await next(context);
++            return;
++        }
++
++        // Request full identity representations of only these two small documents.
++        // Old static cache validators/ranges cannot describe our transformed response.
++        // The upstream proxy remains free to compress the final response.
++        var saved = new Dictionary<string, StringValues>();
++        foreach (var name in NegotiationHeaders)
++            if (request.Headers.TryGetValue(name, out var value))
++            {
++                saved[name] = value;
++                request.Headers.Remove(name);
++            }
++
++        var method = request.Method;
++        var isHead = HttpMethods.IsHead(method);
++        var originalBody = response.Body;
++        await using var buffer = new MemoryStream();
++        response.Body = buffer;
++        try
++        {
++            if (isHead) request.Method = HttpMethods.Get;
++            await next(context);
++        }
++        finally
++        {
++            request.Method = method;
++            foreach (var pair in saved) request.Headers[pair.Key] = pair.Value;
++            response.Body = originalBody;
++        }
++
++        var expectedType = kind == "index" ? "text/html" : "application/json";
++        var canRewrite = !response.HasStarted && response.StatusCode == StatusCodes.Status200OK &&
++            string.Equals(response.ContentType?.Split(';')[0].Trim(), expectedType, StringComparison.OrdinalIgnoreCase) &&
++            StringValues.IsNullOrEmpty(response.Headers.ContentEncoding) &&
++            buffer.Length <= WebResponseTransform.MaxBytes;
++        if (canRewrite)
++        {
++            try
++            {
++                var original = buffer.ToArray();
++                var source = WebResponseTransform.Decode(original);
++                var changed = kind == "index" ? WebResponseTransform.Html(source, true) : WebResponseTransform.Config(source, true);
++                var bytes = WebResponseTransform.Encode(changed, original);
++                response.Headers.Remove("ETag");
++                response.Headers.Remove("Last-Modified");
++                response.Headers.Remove("Accept-Ranges");
++                response.Headers.Remove("Content-Range");
++                response.Headers.CacheControl = "no-store";
++                response.ContentLength = bytes.Length;
++                if (!isHead) await originalBody.WriteAsync(bytes, context.RequestAborted);
++                activation.RecordServed(kind);
++                return;
++            }
++            catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException or
++                System.Text.DecoderFallbackException or System.Text.RegularExpressions.RegexMatchTimeoutException)
++            {
++                // No transform has reached the client; retain the original representation.
++                logger.LogWarning(ex, "Adult Content Guard could not transform Web {Document}; serving the original.", kind);
++            }
++        }
++
++        if (!isHead)
++        {
++            buffer.Position = 0;
++            await buffer.CopyToAsync(originalBody, context.RequestAborted);
++        }
++    }
++
++    /// <summary>Restrict to canonical Web documents under Jellyfin's configured base URL.</summary>
++    internal static string? Target(string? path, string? baseUrl)
++    {
++        if (path is null) return null;
++        var prefix = (baseUrl ?? "").TrimEnd('/');
++        if (prefix.Length != 0)
++        {
++            if (!path.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase)) return null;
++            path = path[prefix.Length..];
++        }
++        return path.ToLowerInvariant() switch
++        {
++            "/web" or "/web/" or "/web/index.html" => "index",
++            "/web/config.json" => "config",
++            _ => null
++        };
++    }
++}
+diff --git a/Jellyfin.Plugin.AdultContentGuard/Web/WebResponseTransform.cs b/Jellyfin.Plugin.AdultContentGuard/Web/WebResponseTransform.cs
+new file mode 100644
+index 0000000..9d62d4a
+--- /dev/null
++++ b/Jellyfin.Plugin.AdultContentGuard/Web/WebResponseTransform.cs
+@@ -0,0 +1,77 @@
++using System.Text;
++using System.Text.Json;
++using System.Text.Json.Nodes;
++using System.Text.RegularExpressions;
++
++namespace Jellyfin.Plugin.AdultContentGuard.Web;
++
++/// <summary>Pure, narrowly scoped transformation of the two Jellyfin Web bootstrap documents.</summary>
++public static class WebResponseTransform
++{
++    public const string Key = "AdultContentGuardWebPlugin";
++    public const string Begin = "<!-- AdultContentGuard:begin -->";
++    public const string End = "<!-- AdultContentGuard:end -->";
++    public const string ClientRoute = "../AdultContentGuard/ClientScript";
++    public static readonly string Version = typeof(WebResponseTransform).Assembly.GetName().Version!.ToString(3);
++    public static readonly string Block = $"{Begin}\n<script src=\"{ClientRoute}?v={Version}\"></script>\n{End}";
++    public const int MaxBytes = 2 * 1024 * 1024;
++
++    private static readonly Regex Marked = new(Regex.Escape(Begin) + ".*?" + Regex.Escape(End),
++        RegexOptions.Singleline, TimeSpan.FromMilliseconds(250));
++    // Recognize only our documented relative bootstrap locations, never an arbitrary custom script.
++    private static readonly Regex OwnedTag = new(
++        @"<script\s+src\s*=\s*(?:""(?:\./)?adult-content-guard\.js(?:\?v=[0-9.]+)?""|'(?:\./)?adult-content-guard\.js(?:\?v=[0-9.]+)?'|""\.\./AdultContentGuard/ClientScript(?:\?v=[0-9.]+)?""|'\.\./AdultContentGuard/ClientScript(?:\?v=[0-9.]+)?')\s*>\s*</script\s*>",
++        RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(250));
++    private static readonly Regex Head = new(@"<head(?:\s[^>]*)?>", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(250));
++
++    /// <summary>Remove recognized legacy references and optionally insert exactly one current bootstrap.</summary>
++    public static string Html(string source, bool inject)
++    {
++        var cleaned = Marked.Replace(source, m =>
++        {
++            var inner = m.Value[Begin.Length..^End.Length];
++            if (string.IsNullOrWhiteSpace(inner) || !string.IsNullOrWhiteSpace(OwnedTag.Replace(inner, "")))
++                throw new InvalidDataException("Unrecognized content inside an Adult Content Guard marker. Manual inspection required.");
++            return "";
++        });
++        if (cleaned.Contains(Begin, StringComparison.Ordinal) || cleaned.Contains(End, StringComparison.Ordinal))
++            throw new InvalidDataException("Incomplete or nested Adult Content Guard markers. Manual inspection required.");
++        cleaned = OwnedTag.Replace(cleaned, "");
++        // Fail safely if a nonstandard reference remains: never silently remove someone else's markup.
++        if (cleaned.Contains("adult-content-guard.js", StringComparison.OrdinalIgnoreCase) ||
++            cleaned.Contains("AdultContentGuard/ClientScript", StringComparison.OrdinalIgnoreCase))
++            throw new InvalidDataException("Unrecognized Adult Content Guard script inclusion. Manual inspection required.");
++        var head = Head.Match(cleaned);
++        if (!head.Success) throw new InvalidDataException("Web index is missing a head element.");
++        return inject ? cleaned.Insert(head.Index + head.Length, "\n" + Block + "\n") : cleaned;
++    }
++
++    private static bool IsKey(JsonNode? entry) => entry is JsonValue value &&
++        value.TryGetValue<string>(out var text) && text == Key;
++
++    /// <summary>Preserve all unrelated configuration and plugin entries.</summary>
++    public static string Config(string source, bool inject)
++    {
++        var cfg = JsonNode.Parse(source) as JsonObject;
++        if (cfg?["plugins"] is not JsonArray plugins)
++            throw new InvalidDataException("Web config.json must contain an existing plugins array.");
++        var count = plugins.Count(IsKey);
++        if (count == (inject ? 1 : 0)) return source;
++        for (var i = plugins.Count - 1; i >= 0; i--)
++            if (IsKey(plugins[i])) plugins.RemoveAt(i);
++        if (inject) plugins.Add(Key);
++        return cfg.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n";
++    }
++
++    public static string Decode(byte[] bytes)
++    {
++        if (bytes.Length > MaxBytes) throw new InvalidDataException("Web bootstrap document exceeds the supported size.");
++        return new UTF8Encoding(false, true).GetString(bytes).TrimStart('\uFEFF');
++    }
++
++    public static byte[] Encode(string text, byte[] original)
++    {
++        var utf8 = new UTF8Encoding(original.AsSpan().StartsWith(Encoding.UTF8.GetPreamble()));
++        return [..utf8.GetPreamble(), ..utf8.GetBytes(text)];
++    }
++}
+diff --git a/README.md b/README.md
+index 52a914b..db9a9fd 100644
+--- a/README.md
++++ b/README.md
+@@ -1,324 +1,241 @@
+-# Jellyfin Adult Content Guard — 1.6.0.0
+-
+-Account-wide warning preference and cumulative approval management release targeting **Jellyfin Server 12.4,
+-Jellyfin Web 12.4 and .NET 10**. Continues the prior project with the same
+-plugin GUID `a0a4f982-1d2d-4f47-8e21-bc0e55b2a190` and the same configuration XML
+-and per-user series approval records. New optional configuration fields default safely.
++# Jellyfin Adult Content Guard — 1.6.1.0
++
++A playback confirmation plugin for **Jellyfin Server and Web 12.4 / .NET 10**.
++Chrome and the official Jellyfin iOS Web-wrapper app were user-confirmed on
++v1.6.0.0. This maintenance release changes the Web loading mechanism, not the
++playback or approval experience.
++
++## IMPORTANT: upgrading from v1.6.0.0 or earlier
++
++**If you previously used the old Web activation, you must perform a one-time
++legacy cleanup. On Windows, run Jellyfin temporarily as administrator for this
++cleanup when updating.** Do not permanently run the server elevated or weaken
++permissions on Program Files.
++
++1. Keep the existing plugin configuration XML and saved approvals.
++2. Install/update to 1.6.1.0 and restart Jellyfin.
++3. Open Dashboard → Adult Content Guard. If legacy references are detected,
++   the dashboard displays the one-time migration notice.
++4. On Windows, fully exit the Jellyfin tray/server process, temporarily start
++   Jellyfin as administrator with the **same account and data directory**, and
++   return to the plugin dashboard. If running as a service, use an authorized
++   administrator to perform the one-time cleanup, not a permanent service
++   account change.
++5. Click **Clean up legacy Web files** and confirm. It backs up the original
++   index.html and config.json outside the Web root before removing only the
++   recognized old references and duplicate entries. It leaves other plugins,
++   user data and approvals intact. An old unreferenced static JS file may remain
++   harmlessly on disk.
++6. Exit the elevated instance; start Jellyfin normally. Hard-refresh the browser
++   and reopen the iOS app. Verify that the status says **Active — request-time
++   middleware**, no legacy references remain, and the browser console returns
++   `AdultContentGuard.version === "1.6.1"`.
++
++If you already removed the old Web activation before updating, or never used
++it, no administrator elevation or cleanup is needed. The new middleware
++normalizes recognized legacy references in *served responses* even when the
++Web files are read-only, so playback can work before cleanup. However, clean up
++the original references on disk before disabling/uninstalling the plugin;
++otherwise Jellyfin could still try to load the old plugin script after removal.
++If cleanup is denied, do not repeatedly try or grant broad permissions; the
++read-only middleware continues to work. If you cannot clean up while Jellyfin
++runs, stop it and have an authorized administrator remove the known legacy
++references or restore appropriate backups. On read-only Docker mounts, do
++the one-time cleanup in the persistent host files/custom image as appropriate.
+ 
+ ## What it does
+ 
+-- Checks metadata for each local video play attempt through Jellyfin Web's
+-  native PreplayIntercept hook, including parent series metadata for episodes.
+-- Shows a Yes/No warning and optional unchecked “Save approval for this series”
+-  checkbox. No cancels playback. Yes approves the attempt; checked saves a
+-  series-wide approval for this account. Movies have no series checkbox.
+-- **Skip all future adult-content warnings for my account** is a second, unchecked
+-  option for both movies and episodes. Checked + Yes remembers an account-wide
+-  opt-out until the user turns warnings back on. It is independent of series
+-  approvals; checking one option unchecks the other. No never saves either choice.
+-- Personal Settings → Content approvals: list named/date-stamped approvals,
+-  revoke individually or revoke all with confirmation, and turn personal playback
+-  warnings off or back on.
+-- **Series More (three-dot) menu → Content approval:** view current state for
+-  the selected series, explicitly save or revoke approval without playing an episode.
+-- **Dashboard → Adult Content Guard:** change detection ratings, tags, title
+-  keywords, warning message, whether the guard is enabled and whether remembered
+-  approvals are permitted. Save changes without replacing anybody's approvals.
+-- **Dashboard Web integration:** activate/repair or remove the Web bootstrap.
+-  Optionally maintain it automatically on server startup. Uses the plugin's
+-  embedded JavaScript, not a separate injection or Chrome extension.
+-- Package tool supports merging releases into an existing catalog manifest.
+-
+-A saved approval applies to the entire series, including subsequent flagged
+-episodes. This is an **advisory reminder, not parental-control enforcement**.
+-If the check fails, the established fail-open behavior allows playback;
+-unsupported native/remote clients may bypass it. Admins can use Jellyfin's built-in
+-parental controls separately for enforcement.
+-
+-## Updating through the existing GitHub repository
+-
+-For installations subscribed to the AdultContentGuard repository, select the new
+-release in the catalog, install/update, and restart Jellyfin. Existing XML
+-settings and series approvals are retained. All accounts begin with warnings
+-enabled under the existing detection and series-approval rules. Existing
+-startup repair refreshes the embedded script version; if startup repair is off,
+-use **Activate / repair Web**, then reload clients. Static fallback installs must
+-rerun the activation tool with the new source.
+-
+-For maintainers of Sylar-exp/AdultContentGuard, apply the supplied Git patch or
+-copy the changed source files. Keep your existing .github/workflows/release.yml
+-and live manifest.json; the supplied source archive deliberately excludes them.
+-Commit/push the source, then create and push a new v1.6.0.0 tag to trigger your
+-existing release workflow. Publish the workflow-generated ZIP and associated
+-manifest checksum, not a separately rebuilt ZIP of the same version.
+-
+-## Upgrade / install the compiled binary
+-
+-1. Stop Jellyfin. Back up the old plugin, Web files and the configuration XML.
+-2. Move the old Adult Content Guard version's folder **outside** the plugins
+-   directory so only one version is scanned. Keep the existing
+-   `plugins/configurations/Jellyfin.Plugin.AdultContentGuard.xml`.
+-3. Create `AdultContentGuard_1.6.0.0` in the active Jellyfin plugins directory.
+-   Extract the binary release ZIP there, with the compiled DLL and meta.json
+-   directly inside. Do not copy server-owned DLLs or extract the source archive
+-   into plugins.
+-4. Start Jellyfin. Confirm the plugin is Active, version 1.6.0.0.
+-5. In the Dashboard's Plugins sidebar, select **Adult Content Guard**.
+-6. Click **Activate / repair Web**. The status should become “Active — embedded
+-   script”. Existing marked static activation from 1.1/1.2 migrates to a managed
+-   relative `../AdultContentGuard/ClientScript?v=1.6.0` URL. No separate JavaScript
+-   install, Python or Chrome extension is necessary on a writable Web installation.
+-7. Optionally check **Apply or repair Web activation on server startup** and
+-   click **Save settings**. This defaults OFF; only enable it after checking the
+-   result of manual dashboard activation. On startup the server checks and repairs
+-   its own Web files, but does not automatically enable this option on new installs.
+-8. Hard-refresh browsers. Force-close/reopen the official Jellyfin iOS app.
+-   If it still caches earlier Web content, disconnect/reconnect the server or
+-   clear the client's site data as appropriate. Verify in desktop console:
+-   `AdultContentGuard.version` should return `"1.6.0"`.
+-
+-The official iOS app uses the shared server-hosted Web interface; the prior
+-1.1 playback flow was user-confirmed on iOS. The v1.6 interfaces need physical
+-device testing. No proprietary client modification is required.
+-
+-## Managing approvals
+-
+-Open a series' detail page and press its **More (⋮)** button. Select
+-**Content approval**. The dialog fetches the actual accessible series and its
+-saved state from the server. **Save approval** explicitly approves the entire
+-series for the signed-in account; **Revoke approval** clears it. If remembering
+-is disabled, an existing saved approval can still be revoked. This option is
+-also attached to supported Series card menus. Non-series items and other-server
+-cards are not bound; future Jellyfin Web markup changes may require updating
+-the narrowly scoped menu selectors.
+-
+-Personal **Settings → Content approvals** remains available below Playback.
+-Under **Playback warnings**, check **Show adult-content warnings for my account**
+-to re-enable the guard. Uncheck it to opt out without playing anything. Changes
+-save immediately to the server for the authenticated account and follow it
+-across clients. Existing series approvals are retained in either direction.
+-To prompt for previously approved series, revoke those separately. Revoke all
+-only removes series approvals, not the account-wide preference. No developer
+-console or administration privileges are necessary.
+-
+-If the administrator turns off account-wide opt-outs, stored opt-outs are
+-suspended and warnings resume under the existing series rules; the user can
+-still clear their stored preference. Re-allowing opt-outs restores any stored
+-opt-outs that were not cleared. Disabling the guard globally is a separate
+-administrator setting.
++- Uses Jellyfin Web's native preplay interceptor, checks item and parent series
++  metadata, and shows an optional confirmation before flagged playback.
++- Yes plays. No cancels. Check **Save approval for this series** to skip warnings
++  for that series, or **Skip all future adult-content warnings for my account**
++  to opt out account-wide for movies and shows. Neither checkbox is selected by
++  default; choices are mutually exclusive; No never saves.
++- Personal Settings → Content approvals lists saved series, allows individual
++  and bulk revoke, and includes **Show adult-content warnings for my account**.
++  All changes are per authenticated user and server-persisted. Re-enabling the
++  guard retains individual series approvals; revoke separately if desired.
++- Series More menu → Content approval supports save and revoke without playback.
++- Dashboard → Adult Content Guard manages detection rules, warning text, master
++  enable, and administrator policy for per-series and account-wide opt-outs.
++- Automatically loads the embedded Web client via HTTP middleware, without
++  modifying the Web installation, third-party plugins or browser extensions.
++  Saved configuration and per-user approvals are still written to Jellyfin's
++  normal writable plugin configuration directory.
++
++**Advisory reminder, not parental-control enforcement.** The existing fail-open
++behavior permits playback if checks cannot be completed. Unsupported native
++clients, remote playback and separate Web hosts may bypass the guard. Use
++Jellyfin parental controls for enforcement.
++
++## Installing and upgrading
++
++### Jellyfin plugin catalog
++
++Add the existing repository's direct manifest URL:
++https://raw.githubusercontent.com/Sylar-exp/AdultContentGuard/main/manifest.json
++
++Find Adult Content Guard in the catalog and select the compatible 1.6.1.0
++release once published. Install and restart. After updating from an activated
++older version, follow the one-time migration steps above. No separate activation
++step on clean installations, no write permission to Web files, no Python needed.
++If the plugin doesn't update automatically, use Dashboard → Scheduled Tasks →
++Update Plugins or manually select the new version in the plugin catalog.
++Plugin auto-update defaults off in the package's local metadata.
++
++### Manual binary installation
++
++1. Stop Jellyfin and back up the plugin and configuration.
++2. Move old Adult Content Guard plugin folders outside the scanned plugins
++   directory. Keep `plugins/configurations/Jellyfin.Plugin.AdultContentGuard.xml`.
++3. In the active plugins directory create `AdultContentGuard_1.6.1.0` and
++   extract the compiled release ZIP directly into it (DLL and meta.json).
++   Do not extract the source archive or ship Jellyfin-owned runtime assemblies.
++4. Start Jellyfin; confirm version 1.6.1.0 is Active. Complete legacy migration
++   if required; hard-refresh browsers and force-close/reopen the iOS app.
++
++## Server-side Web integration
++
++The plugin registers an ASP.NET Core IStartupFilter through Jellyfin's
++IPluginServiceRegistrator. It wraps only the server's normal Web index and
++config routes under the configured base URL, leaving Jellyfin's own
++routing, redirects and static-file handlers in place. Both on-disk bootstrap
++documents are validated before any transformation.
++
++- The HTML response receives one synchronous reference to the embedded,
++  versioned `../AdultContentGuard/ClientScript?v=1.6.1` before Web app scripts.
++- The JSON response contains exactly one AdultContentGuardWebPlugin entry.
++  Unrelated plugins, HTML and JSON settings are preserved; known previous
++  script tags and duplicate registrations are normalized in memory.
++- Only successful HTML/JSON representations are transformed. The middleware
++  requests complete identity representations internally, removes stale static
++  validators and range metadata from the transformed response, recalculates
++  Content-Length and sets no-store. HEAD reports the transformed length
++  without a body. Other assets/requests use the ordinary Jellyfin pipeline.
++  A reverse proxy may compress the outgoing response normally; do not cache
++  the transformed bootstrap or the script endpoint.
++- A malformed/unknown legacy reference or invalid Web configuration is not
++  silently overwritten. The middleware fails open and the dashboard reports
++  the preflight issue. Check the actual served Web UI after upgrading Jellyfin.
++- A separately hosted Web client is not served by this middleware. Native
++  apps that do not load the server's Web UI still require their own integration.
++
++### Administrative status and migration safety
++
++Dashboard → Adult Content Guard now shows the integration status rather than
++activation/repair controls. “Middleware ready” means the pipeline registered;
++“Active — request-time middleware” means both transformed responses have been
++served. This is server-side evidence, not proof that every client has refreshed.
++The refresh button never edits Web files.
++
++The old MaintainWebActivation XML field is read for compatibility only and
++ignored; saving dashboard settings resets it to false. Cached legacy dashboard
++activation endpoints no longer edit files. The cleanup action is administrator
++only and requires an explicit confirmation; normal startup never calls it.
++Cleanup uses same-directory atomic replacements with rollback and backed-up
++original files under the server data directory's
++`adult-content-guard-web-backups`. A failure creating a temporary file does
++not silently claim success. A crash between separate file replacements may
++require restoring the backups. Unknown content, malformed markers and
++symlinked files require manual inspection. Cleanup does not delete the old
++static JS file itself.
++
++### Disabling or uninstalling
++
++For clean installs, simply disable/uninstall and restart Jellyfin; the middleware
++will no longer run. If legacy references remain from older versions, clean up
++first using the dashboard while the plugin is still enabled. Reload clients after
++restart. Keep the configuration XML if you may reinstall. Do not delete the
++plugin while its old disk references still exist.
++
++To roll back to v1.6.0.0, preserve the XML, stop Jellyfin, remove the new plugin
++folder from the scanned path, restore the old binary and use that version's
++documented activation mechanism. That older mechanism modifies Web files and
++may require permissions. Keep a backup of the current Web files and settings;
++do not run the current legacy tool for normal 1.6.1 deployment.
+ 
+ ## Administrator settings
+ 
+-Dashboard → Adult Content Guard:
+-
+-- **Enable adult content confirmation** toggles metadata prompting.
+-- **Allow users to save approval for a series** controls remembering/reusing
+-  approvals. Turning it off does not delete approvals; turning it back on
+-  restores their effect.
+-- **Allow users to turn off all warnings for their account** (default ON)
+-  permits the new personal opt-out. Turning it off suspends all stored opt-outs
+-  without deleting them. No existing account opts out automatically.
+-- **Content ratings** and **metadata tags**: exact, case-insensitive rules.
+-- **Title keywords**: case-insensitive substring rules.
+-- **Confirmation message**: plain text, up to 1000 characters.
+-- Each rule list accepts up to 100 nonempty lines (128 trimmed characters each).
+-  Empty lists disable that rule type. Case-insensitive duplicates are removed.
+-- Defaults: NC-17, TV-MA, XXX; tags adult, explicit, 18+, pornographic;
+-  no title keywords. TV-MA can mean violence or language, not just sexual content.
+-- **Save settings** applies to subsequent playback checks without restarting.
+-  Dashboard edits use dedicated admin-only endpoints and merge into the current
+-  XML configuration under the same lock as approval writes. No personal approval
+-  records are sent to or overwritten by the editor.
+-- Approval writes persist via a same-directory temporary XML followed by
+-  replacement; failed disk writes do not publish a new in-memory configuration.
+-
+-### Managed Web activation
+-
+-The plugin derives the Web directory from Jellyfin's own IApplicationPaths.WebPath.
+-It only edits the marked Adult Content Guard script block and its named entry
+-in the existing config.json plugins array. It does not replace the Web bundle.
+-It creates timestamped backups under the active server data directory
+-`adult-content-guard-web-backups` (outside the Web root). It refuses unknown
+-content inside markers, unmarked duplicate inclusions, unexpected config structure
+-and symlinked individual Web files. Each replacement is atomic; if one fails the
+-plugin attempts to restore any file it already changed and reports the backup.
+-The backup is kept even if activation fails. A sudden process or OS crash between
+-the two file replacements can still require manual restoration or repair.
+-
+-The API checks Server 12.4 ABI before applying the patch. Independently verify
+-the actual Web build is still compatible if you use a custom Web installation.
+-Automatic repair is opt-in, is limited to one attempt at startup, and does not
+-grant permissions or change ownership of directories. On read-only Docker layers,
+-protected Windows installation directories, or other unwritable Web roots, use
+-the fallback below. Do not make the whole Jellyfin directory world-writable.
+-Apply Web updates when no clients are playing; the two files are not one
+-transaction. Old static script files may remain on disk after migration but are
+-not referenced by the managed bootstrap.
+-
+-**Before disabling or uninstalling:** select **Remove Web activation** in the
+-dashboard. This also disables startup repair, removes only the marked block and
+-named config entry, and leaves saved approvals alone. Reload clients, then stop
+-Jellyfin and remove the plugin folder. If the Web UI is unavailable, use the
+-fallback removal tool or restore the backup files while the server is stopped.
+-Do not leave a Web plugin factory registered if its server DLL is removed.
+-
+-### Fallback: manual Python tool
+-
+-The prior reversible tool remains available for installations where the server
+-user cannot edit Web files. Stop Jellyfin, then use appropriate administrator
+-permissions on the server. Locate the directory with both index.html and config.json:
+-
+-- Windows often `C:\Program Files\Jellyfin\Server\jellyfin-web`
+-- Linux often `/usr/share/jellyfin/web`
+-- Official Docker image often `/jellyfin/jellyfin-web` inside the container;
+-  use a persistent writable mount or a custom image if necessary.
+-
+-Windows PowerShell, from this source root:
++- Enable adult content confirmation (global switch).
++- Allow users to save approval for a series.
++- Allow users to turn off all warnings for their account (default on).
++  Turning off either approval policy suspends the corresponding saved choices
++  without deleting them. Users can still clear saved opt-outs.
++- Content ratings and metadata tags: exact case-insensitive matches. Defaults
++  NC-17, TV-MA, XXX; tags adult, explicit, 18+, pornographic. TV-MA is not
++  specific to sexual content. Titles match case-insensitive substrings.
++- Warning message: plain text, 1–1000 characters; up to 100 nonempty lines per
++  list, each up to 128 characters. Empty arrays disable that rule.
++- Dedicated admin-only API updates merge into the latest configuration under
++  the same lock used for approval changes. Personal records are never returned
++  to the dashboard. Per-user API derives the account from authenticated user
++  claims, not a supplied user ID.
++
++## Build from source
++
++Use Visual Studio with the .NET 10 SDK and NuGet packages Jellyfin.Controller
++and Jellyfin.Model 12.4.0. Open the csproj and Release build:
+ 
+ ```powershell
+-py -3 tools\activate_web.py install "C:\Program Files\Jellyfin\Server\jellyfin-web"
+-```
+-
+-Linux:
+-
+-```sh
+-sudo python3 tools/activate_web.py install /usr/share/jellyfin/web
+-```
+-
+-This older method copies a static JS file and uses the marked static script
+-inclusion with a version cache-buster. It intentionally needs re-running on
+-future upgrades. Backups default outside the Web root. Dashboard status may say
+-“Manual/static activation detected” rather than "Active — embedded script";
+-that is not by itself an error. The server endpoint and version check diagnose
+-whether the current script is loaded. To remove either the manual or managed
+-block with the tool:
+-
+-```powershell
+-py -3 tools\activate_web.py remove "C:\Program Files\Jellyfin\Server\jellyfin-web"
+-```
+-
+-Disable startup repair in the dashboard first; if unavailable, stop the server,
+-back up the configuration XML and set MaintainWebActivation to false. Start the
+-server after applying the fallback changes.
+-
+-If no Python is available, back up Web files and copy the included
+-web/adult-content-guard.js into the Web root. Insert immediately after the head
+-opening tag (before app scripts), replacing any previous marked block:
+-
+-```html
+-<!-- AdultContentGuard:begin -->
+-<script src="adult-content-guard.js?v=1.6.0"></script>
+-<!-- AdultContentGuard:end -->
++dotnet build Jellyfin.Plugin.AdultContentGuard/Jellyfin.Plugin.AdultContentGuard.csproj -c Release
++py -3 tools/package.py
+ ```
+ 
+-Ensure the existing config.json plugins array includes "AdultContentGuardWebPlugin"
+-exactly once. Preserve other entries.
++Output: dist/AdultContentGuard-1.6.1.0.zip. Python 3.10+ is only needed for the
++development packaging tool, not installation. Node is only needed for testing.
+ 
+-### Roll back to 1.5
++Run regressions:
+ 
+-Back up configuration XML and Web files. Remove managed activation first (or
+-remove its markers with the fallback). Stop Jellyfin. Move 1.6 outside the
+-scanned plugin directory and restore the 1.5 binary folder. Existing series
+-approvals are compatible; 1.5 ignores the new account preference fields and
+-resaving settings with 1.5 may discard them. Retain a 1.6 XML backup.
+-Restart, activate the 1.5 Web integration, and reload clients.
+-
+-## Repository packaging and the repository-details error
+-
+-The binary ZIP contains only the plugin assembly and valid local meta.json.
+-Jellyfin can load it locally, but manual installation alone does not create
+-a catalog entry. If the plugin-details page reports "An error occurred while
+-getting the plugin details from the repository", use the independent Dashboard
+-sidebar entry for settings. To supply catalog metadata, you need a reachable
+-HTTP(S) host for the final ZIP and a matching manifest. If other plugins show the
+-same error too, check repository connectivity and server logs.
+-
+-The existing GitHub Actions release workflow is the recommended path for this
+-repository. For manual hosting or troubleshooting, once you know the final download URL,
+-generate a manifest for the existing binary ZIP (the exact bytes matter):
+-
+-```powershell
+-py -3 tools/package.py --existing-zip "C:/path/to/AdultContentGuard-1.6.0.0.zip" --source-url "https://YOUR-HOST/releases/AdultContentGuard-1.6.0.0.zip" --owner "YOUR-NAME"
++```sh
++npm install --no-save --no-package-lock jsdom@31.3.0
++node --test tests/*.test.cjs
++python3 -m unittest discover -s tests -v
++dotnet run --project tests/WebTransform.Tests/WebTransform.Tests.csproj -c Release
+ ```
+ 
+-Replace the examples with actual paths and a reachable URL. To merge into
+-an existing catalog rather than starting over, add:
+-`--manifest-history "C:/path/to/manifest.json"`.
+-The tool also automatically merges an existing dist/manifest.json. It keeps
+-other plugins, retains previous versions, sorts this plugin's versions newest
+-first, checks the target ABI, and computes the required MD5 of the actual ZIP.
+-It refuses conflicting same-version URLs or checksums unless explicitly passed
+-`--replace-version` (prefer new versions instead). Use --existing-zip for an archive
+-that has already been published; do not recreate a released ZIP with the same version.
+-The manifest changes atomically and is not published automatically.
++The legacy Python activation tool is retained for historical compatibility and
++testing of rollback/cleanup workflows, **not a requirement or recommended
++installation method for 1.6.1**.
+ 
+-Upload that ZIP unchanged and the generated `dist/manifest.json` to your host.
+-Then Dashboard → Plugins → Repositories, add your DIRECT manifest.json URL.
+-After refreshing the catalog, look for Adult Content Guard and its version.
+-A catalog installation still requires the one-time dashboard Web activation
+-unless previously enabled startup repair applies the patch. Plugin auto-update
+-defaults off in local meta.json; Web repair is a distinct setting.
++## GitHub release workflow
+ 
+-Official repository guidance: https://jellyfin.org/docs/general/server/plugins/
++For the maintainer of Sylar-exp/AdultContentGuard, apply the provided Git patch
++to the latest main or copy the changed sources. Keep the live manifest and prior
++release history. The patch includes a small workflow update to run the new C#
++transformation tests and use the package changelog as the GitHub Release notes
++so the migration warning is visible in both GitHub and Jellyfin.
+ 
+-## Source and build
++Commit and push the code, tag v1.6.1.0 and push the tag. The existing workflow
++builds the ZIP, validates it, publishes the release, computes the actual ZIP
++MD5 and updates the manifest while retaining old versions. Do not upload a
++different ZIP under an already published version.
+ 
+-Visual Studio with the same .NET 10 SDK and C# setup used for 1.1 / 1.2 works.
+-Open Jellyfin.Plugin.AdultContentGuard/Jellyfin.Plugin.AdultContentGuard.csproj,
+-NuGet restore and Release build.
++For manual hosting, build once and generate a manifest using the exact archive:
+ 
+ ```powershell
+-dotnet build Jellyfin.Plugin.AdultContentGuard/Jellyfin.Plugin.AdultContentGuard.csproj -c Release
+-py -3 tools/package.py
+-```
+-
+-The output is dist/AdultContentGuard-1.6.0.0.zip. Python 3.10+ is optional for
+-packaging and the fallback activation tool; not required to compile or to use
+-dashboard activation. Node is only for tests. Jellyfin server owns its runtime
+-DLLs; the package excludes them.
+-
+-Source organization:
+-- Api/ContentGuardController.cs: user-authenticated check, approval and preference APIs.
+-- Api/AdminController.cs: elevated-only settings and Web control endpoints.
+-- Configuration/: XML schema and dashboard HTML/JS.
+-- Web/WebActivation.cs: validated, backed-up Web patching.
+-- web/adult-content-guard.js: pre-play hook, personal manager and series menu UI.
+-- tools/: manual fallback and release/manifest packaging.
+-- tests/: mocked JS UI and Python tooling regression tests.
+-
+-Run:
+-```sh
+-npm install --no-save jsdom
+-node --test tests/*.test.cjs
+-python3 -m unittest discover -s tests -v
++py -3 tools/package.py --existing-zip "dist/AdultContentGuard-1.6.1.0.zip" --source-url "https://YOUR-HOST/releases/AdultContentGuard-1.6.1.0.zip" --manifest-history "manifest.json" --owner "YOUR-NAME"
+ ```
+ 
+-Source references: Jellyfin template https://github.com/jellyfin/jellyfin-plugin-template ;
+-Web 12.4 https://github.com/jellyfin/jellyfin-web/tree/v12.4 ;
+-Server 12.4 https://github.com/jellyfin/jellyfin/tree/v12.4 ;
+-official iOS wrapper https://github.com/jellyfin/jellyfin-ios#faq .
+-Web's actual itemContextMenu/actionSheet, item details, card builder, plugin
+-loader and playback manager were inspected. The three-dot action uses the
+-native menu close path and then opens an original approval dialog, not an
+-unsupported monkey-patch of a webpack module. See TEST-RESULTS.md.
++Use the real hosted URL; upload the exact ZIP and resulting manifest. If Jellyfin
++reports an error getting details from the repository, check the manifest URL,
++server connectivity and version compatibility. The plugin's independent
++Dashboard entry can still be used for configuration.
+ 
+ ## Manual acceptance checklist
+ 
+-1. Tag a test series adult. Check No stops playback; Yes without save asks
+-   again; Yes + save skips future warnings for that series. Try ordinary media.
+-2. Use series More → Content approval to revoke, and play again.
+-3. Save it directly in that menu. Check Settings → Content approvals shows
+-   the saved name/date. Revoke all; first cancel, then confirm.
+-4. Verify a different account's approvals remain unaffected, even non-admin.
+-5. Change a trigger tag and warning in Dashboard; confirm normal checks use the
+-   updated values. Restore your settings if this was a test.
+-6. Test the official iOS app and Chrome, including resume and auto-next.
+-   Native players, casting, SyncPlay and external players are not verified.
+-7. Check the new account-wide option and choose No; it must not persist.
+-   Choose it and press Yes; other flagged movies/series bypass the prompt.
+-   Sign in to a second account; its warnings are unchanged. Re-enable in
+-   Settings → Content approvals and verify the next unapproved flagged item asks.
+-8. Disable account-wide opt-outs in Dashboard, verifying stored opt-outs are
+-   suspended. Re-allow and verify preferences persist; clear as desired.
+-9. Optional: test dashboard remove/repair while clients are idle, then enable
+-   startup repair and restart. Keep your Web backups for recovery.
++1. Fresh server install with a read-only Web root: restart and reload the UI.
++   No permission changes, manual activation or script copy should be necessary.
++2. On an older activated server, verify the dashboard migration notice and
++   perform one-time cleanup with appropriate permissions. Restart normally.
++3. Confirm current client version with `AdultContentGuard.version`.
++4. Test a flagged episode: No cancels; Yes with neither checkbox prompts
++   next time; series approval and individual revoke behave as before.
++5. Test account-wide opt-out and restore under Settings → Content approvals;
++   verify another account is unaffected and stored series approvals persist.
++6. Check the admin detection rules and policies; test Chrome and physical iOS
++   including resume and auto-next. Other native/remote clients remain unverified.
++7. Check the server's configured base URL or reverse proxy, if used.
++8. After removing legacy references, disable/uninstall and restart; ensure Web
++   is unaffected. Keep backups for recovery.
++
++See CHANGELOG.md and TEST-RESULTS.md for the release details.
+diff --git a/TEST-RESULTS.md b/TEST-RESULTS.md
+index e2bd1ee..5b0bf34 100644
+--- a/TEST-RESULTS.md
++++ b/TEST-RESULTS.md
+@@ -1,43 +1,58 @@
+-# Verification — 1.6.0.0 — 2026-12-17
++# Verification — 1.6.1.0 — 2026-12-17
+ 
+ ## Verified
+ 
+-- .NET SDK 10.0.405 Release build, net10.0, actual Jellyfin.Controller
+-  and Jellyfin.Model 12.4.0 packages: **0 errors, 0 warnings**.
+-- Node/jsdom: **33 tests passed**, covering the existing preplay and management
+-  flows plus opt-out option visibility, cancellation, mutual exclusion, successful
+-  and failed saves, account change, and preference management.
+-- Python unittest: **4 tests passed**, including activation and package-manifest
+-  history/validation checks.
+-- Real Jellyfin Server 12.4 fixture: installed 1.5.0.0, seeded existing settings
+-  and per-account series approvals, then installed 1.6.0.0 using an isolated
+-  HTTP plugin catalog and Jellyfin's package installation endpoint. Jellyfin
+-  loaded 1.6.0.0 as Active after restarting. Existing settings and approvals
+-  survived. Startup repair refreshed the embedded Web script.
+-- Actual Jellyfin Web on headless Chromium, mobile-sized viewport (390×844),
+-  authenticated using a fixture-issued token: actual Play button showed the
+-  prompt; checkbox + No did not save, checkbox + Yes persisted opt-out, and
+-  personal Settings showed the disabled warning preference and restored it.
+-- Live API, two authenticated accounts (one non-admin): initially no opt-outs,
+-  account-specific opt-out and re-enable, subsequent flagged checks, persistence
+-  across restart, and independent series-approval revocation.
+-- Authentication/authorization: anonymous preference reads/writes refused,
+-  missing explicit opt-out choice rejected, spoofed account ID ignored, non-admin
+-  policy changes rejected. Admin policy suspends existing opt-outs and blocks new
+-  ones; clearing a preference remains possible. Legacy admin saves preserve the
+-  new policy. Global enable remains independent of the personal preference.
+-- The binary ZIP used in the local catalog test is the supplied release
+-  archive; MD5 7c1cc8b9943487e6d507e8e6f12f9563.
++- .NET SDK 10.0.405 / Jellyfin.Controller and Jellyfin.Model 12.4.0: Release
++  compilation succeeded with **0 warnings and 0 errors**.
++- Node/jsdom: **33 passed** (existing playback, approval, management and
++  account opt-out behaviors).
++- Python unittest: **4 passed** (legacy tool and packaging manifest history).
++- C# transformation suite: **12 passed** (fresh injection, normalization of
++  duplicate static and managed tags, invalid/unknown HTML rejection, JSON
++  entry preservation and validation, UTF-8/BOM/size limits).
++- Actual Jellyfin Server 12.4 fixture with v1.6.0.0 configuration and previous
++  approvals, upgraded by placing the compiled v1.6.1.0 package in the plugin
++  directory. Jellyfin reported it Active. Old warning and series approvals
++  persisted, and the old MaintainWebActivation=true was safely ignored.
++- Read-only Web directory (Linux mode bits, unprivileged process; a write
++  probe was denied). Seeded a previous managed bootstrap, duplicate legacy
++  static reference and duplicate plugin registration. HTTP index and JSON
++  returned exactly one current reference/registration. File checksums did
++  not change, no temporary file remained, and unrelated JS was unchanged.
++- Admin-only cleanup endpoint: anonymous/non-admin rejected; obsolete
++  activation endpoints refused; explicit cleanup on read-only Web root failed
++  with a permission error and original files retained. After temporarily
++  granting fixture write permission, cleanup succeeded and both backup
++  checksums matched the previous originals. No permanent permissions needed.
++- Restarted using cleaned Web files made read-only again under /acg-test.
++  Old account preference persisted across restart, was cleared and warning
++  check restored. Both routes were served correctly, including /web/ and
++  /web redirect, HEAD lengths, requests with compression negotiation, Range
++  and stale conditional cache headers. Transformed responses used no-store
++  and had actual content lengths. A local reverse proxy additionally served
++  gzip-compressed transformed HTML/JSON with no-store preserved.
++- Actual headless Chromium (390x844 mobile viewport), custom base URL and
++  read-only Web: embedded script registered as 1.6.1; native Play button
++  prompted; checkbox+No did not opt out; checkbox+Yes saved; personal
++  Settings restored warnings; next flagged episode prompted after reload.
++- Actual headless Chromium (1280x800 desktop viewport): dashboard runtime
++  status, absence of old activation controls, read-only refresh and saving
++  admin settings without the retired field all verified.
++- Removed the plugin after legacy cleanup, restarted under the custom base URL,
++  and verified the original Web files served byte-for-byte and the plugin
++  script endpoint returned 404.
++- Release archive flat DLL + meta.json, MD5 00213e5e41311eab951e7f8742356373.
++  Generated test manifest retained both historical releases; new version
++  checksum and explicit administrator migration warning verified. No remote
++  manifest or release was published.
+ 
+ ## Remaining checks
+ 
+-- Physical official iOS app and Chrome playback, resume/auto-next, remote and
+-  external clients remain user-side checks. The user confirmed the original
+-  1.1 playback flow on iOS.
+-- Public GitHub release workflow not triggered here; actual local catalog
+-  upgrade was verified independently. The repository owner should publish the
+-  new tagged source via the existing workflow.
+-- Windows permissions, Docker read-only mounts, and incompatible custom Web
+-  builds remain dependent on the installation.
+-- Warning remains advisory and fail-open if its API fails. It is not a substitute
+-  for Jellyfin parental controls. Remove Web activation before uninstall.
++Physical official iOS and Windows ACL/UAC behavior need testing on the user's
++installation, despite the earlier user-confirmed v1.6.0.0 clients and the Linux
++read-only test. Other reverse proxy configurations, custom Web builds, external
++Web hosting and native clients are not guaranteed. Coexisting plugins that
++rewrite the same response should be checked. The guard remains advisory, with
++the same fail-open behavior for unavailable checks. Previously modified Web
++files must be cleaned up before uninstalling; normal 1.6.1.0 installs never
++write to the Web root. No real GitHub Actions run was triggered here.
+diff --git a/tests/WebTransform.Tests/Program.cs b/tests/WebTransform.Tests/Program.cs
+new file mode 100644
+index 0000000..9542004
+--- /dev/null
++++ b/tests/WebTransform.Tests/Program.cs
+@@ -0,0 +1,76 @@
++using System.Text;
++using System.Text.Json.Nodes;
++using Jellyfin.Plugin.AdultContentGuard.Web;
++using static Jellyfin.Plugin.AdultContentGuard.Web.WebResponseTransform;
++
++var passed = 0;
++void Test(string name, Action action)
++{
++    action();
++    Console.WriteLine("PASS " + name);
++    passed++;
++}
++void Assert(bool value) { if (!value) throw new Exception("Assertion failed"); }
++void Reject(Action action)
++{
++    try { action(); }
++    catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException or DecoderFallbackException)
++    { return; }
++    throw new Exception("Expected invalid input rejection");
++}
++const string clean = "<!doctype html><html><head><title>Jellyfin</title><script src=\"other.js\"></script></head><body></body></html>";
++const string manual = "<script src=\"adult-content-guard.js?v=1.2.0\"></script>";
++const string managed = "<script src=\"../AdultContentGuard/ClientScript?v=1.6.0\"></script>";
++string Add(string value) => clean.Replace("<head>", "<head>" + value);
++
++Test("fresh index has one current bootstrap before application scripts", () =>
++{
++    var result = Html(clean, true);
++    Assert(result.Contains(Block) && result.IndexOf(Block, StringComparison.Ordinal) < result.IndexOf("other.js", StringComparison.Ordinal));
++    Assert(Html(clean, false) == clean);
++});
++Test("managed, static and duplicated legacy markers normalized", () =>
++{
++    var old = Add(Begin + manual + End + Begin + managed + End + manual);
++    var result = Html(old, true);
++    Assert(result.Split(Begin).Length == 2 && result.Split(ClientRoute).Length == 2);
++    Assert(!result.Contains("adult-content-guard.js") && !result.Contains("v=1.6.0"));
++    Assert(Html(old, false) == clean);
++});
++Test("single-quoted older bootstrap recognized", () =>
++    Assert(Html(Add("<script src='adult-content-guard.js?v=1.2.0'></script>"), false) == clean));
++Test("different script retained", () => Assert(Html(clean, true).Contains("<script src=\"other.js\"></script>")));
++Test("unknown marked content is rejected", () => Reject(() => Html(Add(Begin + "<script>custom()</script>" + End), true)));
++Test("unmatched marker is rejected", () => Reject(() => Html(Add(Begin + manual), true)));
++Test("unrecognized external ACG reference is rejected", () => Reject(() => Html(Add("<script src=\"https://example.invalid/adult-content-guard.js\"></script>"), true)));
++Test("missing head rejected", () => Reject(() => Html("<body></body>", true)));
++Test("config preserves other plugins and settings", () =>
++{
++    var source = "{\"plugins\":[\"alpha\",\"AdultContentGuardWebPlugin\",\"beta\",\"AdultContentGuardWebPlugin\"],\"multi\":true}";
++    var actual = JsonNode.Parse(Config(source, true))!;
++    Assert(actual["plugins"]!.AsArray().Select(n=>n!.GetValue<string>()).SequenceEqual(new[]{"alpha","beta",Key}));
++    Assert(actual["multi"]!.GetValue<bool>());
++    var removed = JsonNode.Parse(Config(source, false))!;
++    Assert(removed["plugins"]!.AsArray().Select(n=>n!.GetValue<string>()).SequenceEqual(new[]{"alpha","beta"}));
++});
++Test("config with correct entry or nothing to clean remains byte-for-byte", () =>
++{
++    const string one = "{ \"plugins\" : [ \"AdultContentGuardWebPlugin\" ] }";
++    const string none = "{ \"plugins\" : [ \"other\" ] }";
++    Assert(Config(one,true)==one && Config(none,false)==none);
++});
++Test("invalid or missing plugin array rejected", () =>
++{
++    Reject(()=>Config("{}",true));
++    Reject(()=>Config("{\"plugins\":null}",true));
++    Reject(()=>Config("not JSON",true));
++});
++Test("BOM, UTF-8 and maximum size validated", () =>
++{
++    var bytes = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes("é")).ToArray();
++    Assert(Decode(bytes)=="é");
++    Assert(Encode("é",bytes).SequenceEqual(bytes));
++    Reject(()=>Decode(new byte[MaxBytes+1]));
++    Reject(()=>Decode(new byte[]{0xff,0xff}));
++});
++Console.WriteLine($"{passed} Web response transformation tests passed.");
+diff --git a/tests/WebTransform.Tests/WebTransform.Tests.csproj b/tests/WebTransform.Tests/WebTransform.Tests.csproj
+new file mode 100644
+index 0000000..ad93569
+--- /dev/null
++++ b/tests/WebTransform.Tests/WebTransform.Tests.csproj
+@@ -0,0 +1,12 @@
++<Project Sdk="Microsoft.NET.Sdk">
++  <PropertyGroup>
++    <OutputType>Exe</OutputType>
++    <TargetFramework>net10.0</TargetFramework>
++    <Nullable>enable</Nullable>
++    <ImplicitUsings>enable</ImplicitUsings>
++  </PropertyGroup>
++  <!-- Compile the same pure transformation source with no Jellyfin runtime or test NuGet dependencies. -->
++  <ItemGroup>
++    <Compile Include="../../Jellyfin.Plugin.AdultContentGuard/Web/WebResponseTransform.cs" Link="WebResponseTransform.cs" />
++  </ItemGroup>
++</Project>
+diff --git a/tools/activate_web.py b/tools/activate_web.py
+index 16295f9..1d4984c 100644
+--- a/tools/activate_web.py
++++ b/tools/activate_web.py
+@@ -1,12 +1,12 @@
+ #!/usr/bin/env python3
+-"""Explicit, reversible Jellyfin Web 12.4 activation. Run on the server, stopped."""
++"""Legacy on-disk activation (historical fallback only). Not needed for 1.6.1 middleware."""
+ import argparse, datetime, json, os, pathlib, re, shutil, tempfile
+ 
+ KEY = "AdultContentGuardWebPlugin"
+ SCRIPT = "adult-content-guard.js"
+ MARKER = '<!-- AdultContentGuard:begin -->'
+ END = '<!-- AdultContentGuard:end -->'
+-BLOCK = f'{MARKER}\n<script src="{SCRIPT}?v=1.6.0"></script>\n{END}'
++BLOCK = f'{MARKER}\n<script src="{SCRIPT}?v=1.6.1"></script>\n{END}'
+ PATTERN = re.compile(re.escape(MARKER) + r'.*?' + re.escape(END), re.S)
+ 
+ def write_atomic(path, data):
+diff --git a/tools/package.py b/tools/package.py
+index 2423ae3..c50c4d2 100644
+--- a/tools/package.py
++++ b/tools/package.py
+@@ -8,7 +8,7 @@ PROJECT = ROOT / 'Jellyfin.Plugin.AdultContentGuard'
+ DLL = 'Jellyfin.Plugin.AdultContentGuard.dll'
+ GUID = 'a0a4f982-1d2d-4f47-8e21-bc0e55b2a190'
+ DESCRIPTION = 'Confirm mature video playback and optionally remember approval per series.'
+-CHANGELOG = "Adds explicit account-wide warning opt-out, a personal setting to re-enable the guard, and administrator policy for account opt-outs; preserves existing series approvals."
++CHANGELOG = "IMPORTANT — Upgrading from v1.6.0.0 or earlier with legacy Web activation: Windows users must temporarily start Jellyfin as administrator for one-time legacy reference cleanup (Dashboard > Adult Content Guard > Clean up legacy Web files; then restart normally). Clean installs need no elevation. Replaces startup Web file modification with read-only HTTP response middleware, automatically injects the current embedded client and preserves all saved approvals/preferences."
+ 
+ def version_key(version):
+     parts = version.split('.')
+diff --git a/web/adult-content-guard.js b/web/adult-content-guard.js
+index 0cf25cb..1f234e3 100644
+--- a/web/adult-content-guard.js
++++ b/web/adult-content-guard.js
+@@ -1,4 +1,4 @@
+-/* Adult Content Guard 1.6 — Jellyfin Web 12.4 PreplayIntercept.
++/* Adult Content Guard 1.6.1 — Jellyfin Web 12.4 PreplayIntercept.
+    Loaded synchronously by index.html before the app. The config.json plugins list
+    names the window factory below. Playback uses the native interceptor; approval management adds a settings entry. */
+ (function (root) {
+@@ -802,7 +802,7 @@
+             this.pending = false;
+             addStyle();
+             root.AdultContentGuard = {
+-                version: '1.6.0',
++                version: '1.6.1',
+                 registered: true,
+                 async getPreference() {
+                     return request(deps.ServerConnections.currentApiClient(), 'Preference');
+@@ -831,7 +831,7 @@
+             };
+             installSettingsEntry(deps);
+             installSeriesMenu(deps);
+-            console.info('[Adult Content Guard] 1.6 registered');
++            console.info('[Adult Content Guard] 1.6.1 registered');
+         }
+ 
+         async intercept(options) {

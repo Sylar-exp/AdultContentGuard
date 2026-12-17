@@ -7,7 +7,7 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace Jellyfin.Plugin.AdultContentGuard.Api;
 
-/// <summary>Admin-only settings and explicit server-local Web activation. No approval records are exposed.</summary>
+/// <summary>Admin-only settings, runtime status and explicit legacy cleanup. No approval records are exposed.</summary>
 [ApiController]
 [Authorize(Policy = Policies.RequiresElevation)]
 [Route("AdultContentGuard/Admin")]
@@ -33,7 +33,7 @@ public sealed class AdminController : ControllerBase
         var plugin = Plugin.Instance;
         if (plugin is null) return StatusCode(503);
         if (request.Enabled is null || request.AskToRememberSeriesApproval is null ||
-            request.MaintainWebActivation is null || string.IsNullOrWhiteSpace(request.WarningText) ||
+            string.IsNullOrWhiteSpace(request.WarningText) ||
             request.WarningText.Length > 1000 || !ValidRules(request.TriggerRatings) ||
             !ValidRules(request.TriggerTags) || !ValidRules(request.TriggerNameKeywords))
             return BadRequest("Settings require all fields, a warning of 1–1000 characters, and up to 100 nonempty single-line entries per rule list (max 128 characters each).");
@@ -47,7 +47,8 @@ public sealed class AdminController : ControllerBase
             config.AskToRememberSeriesApproval = request.AskToRememberSeriesApproval.Value;
             // A cached v1.5 dashboard doesn't send this field; preserve the current policy.
             config.AllowUserOptOut = request.AllowUserOptOut ?? config.AllowUserOptOut;
-            config.MaintainWebActivation = request.MaintainWebActivation.Value;
+            // Ignore cached legacy dashboard writes. Middleware never needs startup file repair.
+            config.MaintainWebActivation = false;
             config.TriggerRatings = Normalize(request.TriggerRatings!);
             config.TriggerTags = Normalize(request.TriggerTags!);
             config.TriggerNameKeywords = Normalize(request.TriggerNameKeywords!);
@@ -67,36 +68,30 @@ public sealed class AdminController : ControllerBase
         return Ok(plugin.Activation.Status());
     }
 
+    // Old cached dashboards cannot activate or deactivate by editing files.
     [HttpPost("Web/Activate")]
-    public ActionResult<ActivationStatus> ActivateWeb()
+    [HttpPost("Web/Remove")]
+    public ActionResult<ActivationStatus> DeprecatedWebAction()
     {
         if (!IsUser) return Unauthorized();
         var plugin = Plugin.Instance;
         if (plugin is null) return StatusCode(503);
-        lock (plugin)
+        return Conflict(plugin.Activation.Status() with
         {
-            var result = plugin.Activation.Apply(true);
-            return result.Active ? Ok(result) : Conflict(result);
-        }
+            Message = "Web integration is now automatic. Reload this configuration page. Use the explicit legacy cleanup action only for old on-disk references."
+        });
     }
 
-    [HttpPost("Web/Remove")]
-    public ActionResult<ActivationStatus> RemoveWeb()
+    [HttpPost("Web/CleanupLegacy")]
+    public ActionResult<ActivationStatus> CleanupLegacy()
     {
         if (!IsUser) return Unauthorized();
         var plugin = Plugin.Instance;
         if (plugin is null) return StatusCode(503);
         lock (plugin)
         {
-            // Disable startup repair before removing the patch (even if Web is read-only).
-            var config = plugin.Configuration.Copy();
-            if (config.MaintainWebActivation)
-            {
-                config.MaintainWebActivation = false;
-                plugin.UpdateConfiguration(config);
-            }
-            var result = plugin.Activation.Apply(false);
-            return result.Mode == "inactive" ? Ok(result) : Conflict(result);
+            var result = plugin.Activation.CleanupLegacy();
+            return result.LegacyFilesPresent == false ? Ok(result) : Conflict(result);
         }
     }
 
@@ -119,5 +114,5 @@ public sealed record AdminSettings(
     [property: JsonPropertyName("allowUserOptOut")] bool? AllowUserOptOut)
 {
     public static AdminSettings From(PluginConfiguration c) => new(c.Enabled, c.AskToRememberSeriesApproval,
-        c.TriggerRatings ?? [], c.TriggerTags ?? [], c.TriggerNameKeywords ?? [], c.WarningText, c.MaintainWebActivation, c.AllowUserOptOut);
+        c.TriggerRatings ?? [], c.TriggerTags ?? [], c.TriggerNameKeywords ?? [], c.WarningText, false, c.AllowUserOptOut);
 }

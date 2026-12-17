@@ -108,6 +108,7 @@ jobs:
           npm install --no-save --no-package-lock jsdom@31.3.0
           node --test tests/*.test.cjs
           python -m unittest discover -s tests -v
+          dotnet run --project tests/WebTransform.Tests/WebTransform.Tests.csproj --configuration Release
 
       - name: Generate compiled plugin ZIP
         shell: bash
@@ -216,10 +217,13 @@ jobs:
             --source-url "$url" --owner "$GITHUB_REPOSITORY_OWNER" \
             --manifest-history "$work/history.json" --output "$work/catalog"
 
+          # Surface the same version-specific migration note in GitHub Releases and Jellyfin's catalog.
+          jq -er --arg version "$VERSION" '.[] | select(.guid == "a0a4f982-1d2d-4f47-8e21-bc0e55b2a190") | .versions[] | select(.version == $version) | .changelog' "$work/catalog/manifest.json" > "$work/release-notes.md"
+
           case "$publish_action" in
             create)
               gh release create "$RELEASE_TAG" "$built" --repo "$GITHUB_REPOSITORY" \
-                --verify-tag --title "Adult Content Guard $VERSION" --generate-notes
+                --verify-tag --title "Adult Content Guard $VERSION" --notes-file "$work/release-notes.md"
               ;;
             upload)
               # No --clobber: fail if another process already uploaded the filename.

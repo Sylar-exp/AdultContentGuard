@@ -5,7 +5,7 @@
 <div id="AdultContentGuardConfigPage" data-role="page" class="page type-interior">
   <div data-role="content"><div class="content-primary" style="max-width:760px">
     <h2>Adult Content Guard</h2>
-    <p>Version 1.6.0.0 · Playback confirmation and per-user series approvals.</p>
+    <p>Version 1.6.1.0 · Playback confirmation and per-user series approvals.</p>
     <form id="acgAdminForm">
       <fieldset id="acgAdminFields" disabled style="border:0;margin:0;padding:0">
         <h3>Playback and detection</h3>
@@ -32,23 +32,21 @@
           <label for="acgWarning">Confirmation message</label>
           <textarea id="acgWarning" rows="3" maxlength="1000" required style="display:block;width:100%;box-sizing:border-box;background:transparent;color:inherit;border:1px solid #888;border-radius:4px;padding:.65em;font:inherit"></textarea>
         </div>
-        <h3>Web integration</h3>
-        <p><label><input id="acgMaintain" type="checkbox"> Apply or repair Web activation on server startup</label></p>
-        <p class="fieldDescription">Opt-in only. Updates the server's Web index and plugin list using backups. Requires write permissions and Jellyfin Web 12.4. Your existing webroot edits outside the plugin markers are preserved.</p>
         <button is="emby-button" type="submit" class="raised button-submit block emby-button">Save settings</button>
       </fieldset>
     </form>
     <p id="acgAdminStatus" role="status" aria-live="polite"></p>
     <div class="verticalSection">
-      <h3>Web activation status</h3>
+      <h3>Web integration</h3>
       <p id="acgWebStatus" role="status" aria-live="polite">Checking…</p>
-      <p>Activate to use the current embedded script without copying JavaScript or running Python. Reload Web clients afterward. Remove activation before disabling or uninstalling the plugin.</p>
-      <p id="acgBackupInfo" style="overflow-wrap:anywhere"></p>
-      <div style="display:flex;gap:.7em;flex-wrap:wrap">
-        <button id="acgActivate" is="emby-button" type="button" class="raised emby-button" disabled>Activate / repair Web</button>
-        <button id="acgRemove" is="emby-button" type="button" class="raised emby-button" disabled>Remove Web activation</button>
-        <button id="acgRefresh" is="emby-button" type="button" class="raised emby-button">Refresh status</button>
+      <p>Adult Content Guard is loaded automatically through HTTP response middleware. Normal operation never writes to the Jellyfin Web directory.</p>
+      <div id="acgMigration" hidden>
+        <h4>One-time migration from v1.6.0.0 or earlier</h4>
+        <p>Legacy Web references were found on disk. They are normalized in memory, but must be removed before disabling or uninstalling the plugin. On Windows, temporarily exit Jellyfin, start it as administrator, and use the cleanup button. Then restart normally. New installations do not need elevation.</p>
+        <button id="acgCleanup" is="emby-button" type="button" class="raised emby-button" disabled>Clean up legacy Web files</button>
       </div>
+      <p id="acgBackupInfo" style="overflow-wrap:anywhere"></p>
+      <p><button id="acgRefresh" is="emby-button" type="button" class="raised emby-button">Refresh status</button></p>
     </div>
     <div class="verticalSection">
       <h3>Personal approvals</h3>
@@ -68,7 +66,7 @@
         const webStatus = $('acgWebStatus');
         const backup = $('acgBackupInfo');
         const form = $('acgAdminForm');
-        let session = null, busy = false, loaded = false;
+        let session = null, busy = false, loaded = false, legacy = false;
         const current = () => {
             const client = window.ApiClient;
             return client && client.accessToken() ? { client, token: client.accessToken(),
@@ -103,8 +101,7 @@
         const setBusy = value => {
             busy = value;
             fieldset.disabled = value || !loaded;
-            $('acgActivate').disabled = value || !loaded;
-            $('acgRemove').disabled = value || !loaded;
+            $('acgCleanup').disabled = value || !loaded || !legacy;
             $('acgRefresh').disabled = value;
         };
         function populate(s) {
@@ -115,13 +112,14 @@
             $('acgTags').value = (s.triggerTags || []).join('\n');
             $('acgKeywords').value = (s.triggerNameKeywords || []).join('\n');
             $('acgWarning').value = s.warningText;
-            $('acgMaintain').checked = s.maintainWebActivation;
         }
         function showWeb(s) {
-            const labels = { managed: 'Active — embedded script', manual: 'Manual/static activation detected',
-                outdated: 'Older managed activation', inactive: 'Not installed', partial: 'Partial activation',
-                unavailable: 'Web files unavailable', error: 'Activation error' };
+            const labels = { runtime: 'Active — request-time middleware', ready: 'Middleware ready',
+                unavailable: 'Web integration unavailable', error: 'Legacy cleanup error' };
             webStatus.textContent = (labels[s.mode] || 'Unknown') + ' · ' + s.message;
+            legacy = s.legacyFilesPresent === true;
+            $('acgMigration').hidden = !legacy;
+            $('acgCleanup').disabled = busy || !loaded || !legacy;
             if (s.backupPath) backup.textContent = 'Backup: ' + s.backupPath;
         }
         async function load() {
@@ -144,8 +142,7 @@
                 enabled: $('acgEnabled').checked, askToRememberSeriesApproval: $('acgRemember').checked,
                 allowUserOptOut: $('acgAllowOptOut').checked,
                 triggerRatings: lines('acgRatings'), triggerTags: lines('acgTags'),
-                triggerNameKeywords: lines('acgKeywords'), warningText: $('acgWarning').value,
-                maintainWebActivation: $('acgMaintain').checked
+                triggerNameKeywords: lines('acgKeywords'), warningText: $('acgWarning').value
             };
             setBusy(true); status.textContent = 'Saving…';
             try {
@@ -154,26 +151,19 @@
             } catch (error) { status.textContent = 'Could not save: ' + error.message; }
             finally { setBusy(false); }
         });
-        async function webAction(action) {
-            if (busy || !loaded) return;
-            setBusy(true); webStatus.textContent = 'Working…'; backup.textContent = '';
+        async function cleanLegacy() {
+            if (busy || !loaded || !legacy) return;
+            setBusy(true); webStatus.textContent = 'Cleaning legacy files…'; backup.textContent = '';
             try {
-                showWeb(await call('Web/' + action, 'POST'));
-                if (action === 'Remove') $('acgMaintain').checked = false;
+                showWeb(await call('Web/CleanupLegacy', 'POST'));
             } catch (error) {
                 if (error.data && typeof error.data === 'object' && error.data.mode) showWeb(error.data);
-                else webStatus.textContent = 'Could not change activation: ' + error.message;
-                // Removal disables startup maintenance even if the filesystem edit fails.
-                if (action === 'Remove') {
-                    try { $('acgMaintain').checked = (await call('Settings')).maintainWebActivation; }
-                    catch { status.textContent = 'Refresh settings before making another change.'; loaded = false; }
-                }
+                else webStatus.textContent = 'Could not clean up legacy references: ' + error.message;
             } finally { setBusy(false); }
         }
-        $('acgActivate').addEventListener('click', () => void webAction('Activate'));
-        $('acgRemove').addEventListener('click', () => {
-            if (window.confirm('Remove the Web integration and disable automatic repair? Saved approvals remain.'))
-                void webAction('Remove');
+        $('acgCleanup').addEventListener('click', () => {
+            if (window.confirm('Remove old on-disk Adult Content Guard script references? Web files will be backed up; middleware and saved approvals remain active.'))
+                void cleanLegacy();
         });
         $('acgRefresh').addEventListener('click', async () => {
             if (busy) return;

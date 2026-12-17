@@ -17,8 +17,7 @@ public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     {
         Activation = new WebActivation(applicationPaths, logger);
         Instance = this;
-        if (Configuration.MaintainWebActivation)
-            Activation.Apply(true);
+        // v1.6.1 uses response middleware; never modify Web files at startup.
     }
 
     public WebActivation Activation { get; }

@@ -1,43 +1,58 @@
-# Verification — 1.6.0.0 — 2026-12-17
+# Verification — 1.6.1.0 — 2026-12-17
 
 ## Verified
 
-- .NET SDK 10.0.405 Release build, net10.0, actual Jellyfin.Controller
-  and Jellyfin.Model 12.4.0 packages: **0 errors, 0 warnings**.
-- Node/jsdom: **33 tests passed**, covering the existing preplay and management
-  flows plus opt-out option visibility, cancellation, mutual exclusion, successful
-  and failed saves, account change, and preference management.
-- Python unittest: **4 tests passed**, including activation and package-manifest
-  history/validation checks.
-- Real Jellyfin Server 12.4 fixture: installed 1.5.0.0, seeded existing settings
-  and per-account series approvals, then installed 1.6.0.0 using an isolated
-  HTTP plugin catalog and Jellyfin's package installation endpoint. Jellyfin
-  loaded 1.6.0.0 as Active after restarting. Existing settings and approvals
-  survived. Startup repair refreshed the embedded Web script.
-- Actual Jellyfin Web on headless Chromium, mobile-sized viewport (390×844),
-  authenticated using a fixture-issued token: actual Play button showed the
-  prompt; checkbox + No did not save, checkbox + Yes persisted opt-out, and
-  personal Settings showed the disabled warning preference and restored it.
-- Live API, two authenticated accounts (one non-admin): initially no opt-outs,
-  account-specific opt-out and re-enable, subsequent flagged checks, persistence
-  across restart, and independent series-approval revocation.
-- Authentication/authorization: anonymous preference reads/writes refused,
-  missing explicit opt-out choice rejected, spoofed account ID ignored, non-admin
-  policy changes rejected. Admin policy suspends existing opt-outs and blocks new
-  ones; clearing a preference remains possible. Legacy admin saves preserve the
-  new policy. Global enable remains independent of the personal preference.
-- The binary ZIP used in the local catalog test is the supplied release
-  archive; MD5 7c1cc8b9943487e6d507e8e6f12f9563.
+- .NET SDK 10.0.405 / Jellyfin.Controller and Jellyfin.Model 12.4.0: Release
+  compilation succeeded with **0 warnings and 0 errors**.
+- Node/jsdom: **33 passed** (existing playback, approval, management and
+  account opt-out behaviors).
+- Python unittest: **4 passed** (legacy tool and packaging manifest history).
+- C# transformation suite: **12 passed** (fresh injection, normalization of
+  duplicate static and managed tags, invalid/unknown HTML rejection, JSON
+  entry preservation and validation, UTF-8/BOM/size limits).
+- Actual Jellyfin Server 12.4 fixture with v1.6.0.0 configuration and previous
+  approvals, upgraded by placing the compiled v1.6.1.0 package in the plugin
+  directory. Jellyfin reported it Active. Old warning and series approvals
+  persisted, and the old MaintainWebActivation=true was safely ignored.
+- Read-only Web directory (Linux mode bits, unprivileged process; a write
+  probe was denied). Seeded a previous managed bootstrap, duplicate legacy
+  static reference and duplicate plugin registration. HTTP index and JSON
+  returned exactly one current reference/registration. File checksums did
+  not change, no temporary file remained, and unrelated JS was unchanged.
+- Admin-only cleanup endpoint: anonymous/non-admin rejected; obsolete
+  activation endpoints refused; explicit cleanup on read-only Web root failed
+  with a permission error and original files retained. After temporarily
+  granting fixture write permission, cleanup succeeded and both backup
+  checksums matched the previous originals. No permanent permissions needed.
+- Restarted using cleaned Web files made read-only again under /acg-test.
+  Old account preference persisted across restart, was cleared and warning
+  check restored. Both routes were served correctly, including /web/ and
+  /web redirect, HEAD lengths, requests with compression negotiation, Range
+  and stale conditional cache headers. Transformed responses used no-store
+  and had actual content lengths. A local reverse proxy additionally served
+  gzip-compressed transformed HTML/JSON with no-store preserved.
+- Actual headless Chromium (390x844 mobile viewport), custom base URL and
+  read-only Web: embedded script registered as 1.6.1; native Play button
+  prompted; checkbox+No did not opt out; checkbox+Yes saved; personal
+  Settings restored warnings; next flagged episode prompted after reload.
+- Actual headless Chromium (1280x800 desktop viewport): dashboard runtime
+  status, absence of old activation controls, read-only refresh and saving
+  admin settings without the retired field all verified.
+- Removed the plugin after legacy cleanup, restarted under the custom base URL,
+  and verified the original Web files served byte-for-byte and the plugin
+  script endpoint returned 404.
+- Release archive flat DLL + meta.json, MD5 00213e5e41311eab951e7f8742356373.
+  Generated test manifest retained both historical releases; new version
+  checksum and explicit administrator migration warning verified. No remote
+  manifest or release was published.
 
 ## Remaining checks
 
-- Physical official iOS app and Chrome playback, resume/auto-next, remote and
-  external clients remain user-side checks. The user confirmed the original
-  1.1 playback flow on iOS.
-- Public GitHub release workflow not triggered here; actual local catalog
-  upgrade was verified independently. The repository owner should publish the
-  new tagged source via the existing workflow.
-- Windows permissions, Docker read-only mounts, and incompatible custom Web
-  builds remain dependent on the installation.
-- Warning remains advisory and fail-open if its API fails. It is not a substitute
-  for Jellyfin parental controls. Remove Web activation before uninstall.
+Physical official iOS and Windows ACL/UAC behavior need testing on the user's
+installation, despite the earlier user-confirmed v1.6.0.0 clients and the Linux
+read-only test. Other reverse proxy configurations, custom Web builds, external
+Web hosting and native clients are not guaranteed. Coexisting plugins that
+rewrite the same response should be checked. The guard remains advisory, with
+the same fail-open behavior for unavailable checks. Previously modified Web
+files must be cleaned up before uninstalling; normal 1.6.1.0 installs never
+write to the Web root. No real GitHub Actions run was triggered here.

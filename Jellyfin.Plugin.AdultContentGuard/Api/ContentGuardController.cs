@@ -21,7 +21,7 @@ public sealed class ContentGuardController(ILibraryManager libraryManager) : Con
         var stream = typeof(ContentGuardController).Assembly.GetManifestResourceStream(
             "Jellyfin.Plugin.AdultContentGuard.Web.adult-content-guard.js");
         if (stream is null) return NotFound();
-        Response.Headers.CacheControl = "no-cache";
+        Response.Headers.CacheControl = "no-store";
         return File(stream, "application/javascript; charset=utf-8");
     }
 

@@ -1,4 +1,6 @@
 using Jellyfin.Plugin.AdultContentGuard.Api;
+using Jellyfin.Plugin.AdultContentGuard.Web;
+using Microsoft.AspNetCore.Hosting;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.Extensions.DependencyInjection;
@@ -12,5 +14,6 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
     {
         serviceCollection.AddScoped<ContentGuardController>();
         serviceCollection.AddScoped<AdminController>();
+        serviceCollection.AddTransient<IStartupFilter, WebBootstrapStartupFilter>();
     }
 }

@@ -8,7 +8,7 @@ PROJECT = ROOT / 'Jellyfin.Plugin.AdultContentGuard'
 DLL = 'Jellyfin.Plugin.AdultContentGuard.dll'
 GUID = 'a0a4f982-1d2d-4f47-8e21-bc0e55b2a190'
 DESCRIPTION = 'Confirm mature video playback and optionally remember approval per series.'
-CHANGELOG = "Adds explicit account-wide warning opt-out, a personal setting to re-enable the guard, and administrator policy for account opt-outs; preserves existing series approvals."
+CHANGELOG = "IMPORTANT — Upgrading from v1.6.0.0 or earlier with legacy Web activation: Windows users must temporarily start Jellyfin as administrator for one-time legacy reference cleanup (Dashboard > Adult Content Guard > Clean up legacy Web files; then restart normally). Clean installs need no elevation. Replaces startup Web file modification with read-only HTTP response middleware, automatically injects the current embedded client and preserves all saved approvals/preferences."
 
 def version_key(version):
     parts = version.split('.')

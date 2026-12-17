@@ -1,18 +1,18 @@
-# Windows build and use — v1.6.0.0
+# Windows build and use — v1.6.1.0
 
-Use the same Visual Studio installation that built the previous release.
-Open Jellyfin.Plugin.AdultContentGuard/Jellyfin.Plugin.AdultContentGuard.csproj,
-restore NuGet and build Release (net10.0, Jellyfin.Controller and Jellyfin.Model 12.4.0).
+Use Visual Studio with the .NET 10 SDK. Open the plugin csproj, restore NuGet
+(Jellyfin.Controller and Jellyfin.Model 12.4.0), and build Release.
 
-From Developer PowerShell in the source root:
+```powershell
+dotnet build Jellyfin.Plugin.AdultContentGuard/Jellyfin.Plugin.AdultContentGuard.csproj -c Release
+py -3 tools/package.py
+```
 
-    dotnet build Jellyfin.Plugin.AdultContentGuard/Jellyfin.Plugin.AdultContentGuard.csproj -c Release
-    py -3 tools/package.py
+Install the generated binary ZIP and restart Jellyfin. Web integration now loads
+automatically through HTTP middleware. No Python, write permission to Program
+Files, or permanent administrator privileges are needed for normal use.
 
-Python 3.10+ is optional for packaging and the fallback manual activation tool.
-Install the provided binary ZIP and use Dashboard → Adult Content Guard →
-Activate / repair Web to use the embedded script without Python.
-The server service account needs write access to its configured Web files.
-The dashboard startup-repair checkbox is opt-in.
-Node.js is optional only for client development/testing.
-See README.md for installation, activation, rollback, repository manifest and testing.
+**Older activated installations:** temporarily run Jellyfin as administrator
+for one-time cleanup under Dashboard → Adult Content Guard → Clean up legacy
+Web files. Restart normally afterward. Clean installations need no elevation.
+See README.md and CHANGELOG.md for the exact migration procedure.

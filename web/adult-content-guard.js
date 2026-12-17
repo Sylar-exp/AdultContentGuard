@@ -1,4 +1,4 @@
-/* Adult Content Guard 1.6 — Jellyfin Web 12.4 PreplayIntercept.
+/* Adult Content Guard 1.6.1 — Jellyfin Web 12.4 PreplayIntercept.
    Loaded synchronously by index.html before the app. The config.json plugins list
    names the window factory below. Playback uses the native interceptor; approval management adds a settings entry. */
 (function (root) {
@@ -802,7 +802,7 @@
             this.pending = false;
             addStyle();
             root.AdultContentGuard = {
-                version: '1.6.0',
+                version: '1.6.1',
                 registered: true,
                 async getPreference() {
                     return request(deps.ServerConnections.currentApiClient(), 'Preference');
@@ -831,7 +831,7 @@
             };
             installSettingsEntry(deps);
             installSeriesMenu(deps);
-            console.info('[Adult Content Guard] 1.6 registered');
+            console.info('[Adult Content Guard] 1.6.1 registered');
         }
 
         async intercept(options) {

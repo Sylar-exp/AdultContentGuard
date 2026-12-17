@@ -27,7 +27,7 @@ public sealed class PluginConfiguration : BasePluginConfiguration
     /// <summary>Accounts that chose to skip all guard prompts, independent of series approvals.</summary>
     public List<Guid> UsersWithGuardDisabled { get; set; } = [];
 
-    /// <summary>Opt-in only: maintain the plugin web bootstrap at server startup.</summary>
+    /// <summary>Legacy XML field retained for downgrade compatibility. Never used to write Web files in v1.6.1.</summary>
     public bool MaintainWebActivation { get; set; } = false;
 
     public List<SeriesApproval> SeriesApprovals { get; set; } = [];
