@@ -44,9 +44,11 @@ public sealed class ContentGuardController(ILibraryManager libraryManager) : Con
         if (series is not null)
             series = libraryManager.GetItemById<Series>(series.Id, userId);
         Guid? seriesId = series?.Id;
+        Response.Headers.CacheControl = "no-store";
         lock (plugin)
         {
             var config = plugin.Configuration;
+            var preference = GetPreference(config, userId);
             var reasons = new List<string>();
             if (config.Enabled)
             {
@@ -57,11 +59,60 @@ public sealed class ContentGuardController(ILibraryManager libraryManager) : Con
             var approved = seriesId.HasValue && config.AskToRememberSeriesApproval &&
                 config.SeriesApprovals.Any(x => x.UserId == userId && x.SeriesId == seriesId.Value);
             return Ok(new GuardCheckResponse(
-                config.Enabled && reasons.Count > 0 && !approved,
+                preference.EffectiveGuardEnabled && reasons.Count > 0 && !approved,
                 approved, itemId, seriesId, item.Name ?? "Unknown title",
                 item.OfficialRating, reasons.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
-                config.WarningText, config.Enabled && config.AskToRememberSeriesApproval && seriesId.HasValue));
+                config.WarningText, config.Enabled && config.AskToRememberSeriesApproval && seriesId.HasValue,
+                preference.CanSkipAllWarnings, preference.GuardEnabled && !preference.EffectiveGuardEnabled));
         }
+    }
+
+    /// <summary>Read the authenticated account's global warning preference.</summary>
+    [HttpGet("Preference")]
+    public ActionResult<UserPreferenceResponse> GetUserPreference()
+    {
+        if (!TryGetUserId(out var userId)) return Unauthorized();
+        var plugin = Plugin.Instance;
+        if (plugin is null) return StatusCode(503);
+        Response.Headers.CacheControl = "no-store";
+        lock (plugin) return Ok(GetPreference(plugin.Configuration, userId));
+    }
+
+    /// <summary>Explicitly opt out of prompts or re-enable them for the signed-in account.</summary>
+    [HttpPut("Preference")]
+    public ActionResult<UserPreferenceResponse> SetUserPreference([FromBody] UserPreferenceRequest request)
+    {
+        if (!TryGetUserId(out var userId)) return Unauthorized();
+        var plugin = Plugin.Instance;
+        if (plugin is null) return StatusCode(503);
+        if (request.SkipAllWarnings is null) return BadRequest("skipAllWarnings is required.");
+
+        lock (plugin)
+        {
+            var config = plugin.Configuration.Copy();
+            var before = GetPreference(config, userId);
+            if (request.SkipAllWarnings.Value && !before.CanSkipAllWarnings)
+                return Conflict("Account-wide opt-out is not currently allowed.");
+
+            if (before.SkipAllWarnings != request.SkipAllWarnings.Value)
+            {
+                config.UsersWithGuardDisabled.RemoveAll(id => id == userId);
+                if (request.SkipAllWarnings.Value) config.UsersWithGuardDisabled.Add(userId);
+                // Persist atomically through the same lock as series approvals and admin changes.
+                plugin.UpdateConfiguration(config);
+            }
+
+            Response.Headers.CacheControl = "no-store";
+            return Ok(GetPreference(config, userId));
+        }
+    }
+
+    private static UserPreferenceResponse GetPreference(PluginConfiguration config, Guid userId)
+    {
+        var skip = (config.UsersWithGuardDisabled ?? []).Contains(userId);
+        var canSkip = config.Enabled && config.AllowUserOptOut;
+        return new UserPreferenceResponse(skip, canSkip, config.Enabled,
+            config.Enabled && !(config.AllowUserOptOut && skip));
     }
 
     /// <summary>List only the authenticated user's own remembered series.</summary>

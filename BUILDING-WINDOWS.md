@@ -1,4 +1,4 @@
-# Windows build and use — v1.5.0.0
+# Windows build and use — v1.6.0.0
 
 Use the same Visual Studio installation that built the previous release.
 Open Jellyfin.Plugin.AdultContentGuard/Jellyfin.Plugin.AdultContentGuard.csproj,

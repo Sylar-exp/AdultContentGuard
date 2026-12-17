@@ -8,7 +8,7 @@ PROJECT = ROOT / 'Jellyfin.Plugin.AdultContentGuard'
 DLL = 'Jellyfin.Plugin.AdultContentGuard.dll'
 GUID = 'a0a4f982-1d2d-4f47-8e21-bc0e55b2a190'
 DESCRIPTION = 'Confirm mature video playback and optionally remember approval per series.'
-CHANGELOG = "Adds series More-menu approvals, administrator detection settings, opt-in backed-up Web activation and repository history support."
+CHANGELOG = "Adds explicit account-wide warning opt-out, a personal setting to re-enable the guard, and administrator policy for account opt-outs; preserves existing series approvals."
 
 def version_key(version):
     parts = version.split('.')

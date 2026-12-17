@@ -45,6 +45,8 @@ public sealed class AdminController : ControllerBase
             var config = plugin.Configuration.Copy();
             config.Enabled = request.Enabled.Value;
             config.AskToRememberSeriesApproval = request.AskToRememberSeriesApproval.Value;
+            // A cached v1.5 dashboard doesn't send this field; preserve the current policy.
+            config.AllowUserOptOut = request.AllowUserOptOut ?? config.AllowUserOptOut;
             config.MaintainWebActivation = request.MaintainWebActivation.Value;
             config.TriggerRatings = Normalize(request.TriggerRatings!);
             config.TriggerTags = Normalize(request.TriggerTags!);
@@ -113,8 +115,9 @@ public sealed record AdminSettings(
     [property: JsonPropertyName("triggerTags")] string[]? TriggerTags,
     [property: JsonPropertyName("triggerNameKeywords")] string[]? TriggerNameKeywords,
     [property: JsonPropertyName("warningText")] string? WarningText,
-    [property: JsonPropertyName("maintainWebActivation")] bool? MaintainWebActivation)
+    [property: JsonPropertyName("maintainWebActivation")] bool? MaintainWebActivation,
+    [property: JsonPropertyName("allowUserOptOut")] bool? AllowUserOptOut)
 {
     public static AdminSettings From(PluginConfiguration c) => new(c.Enabled, c.AskToRememberSeriesApproval,
-        c.TriggerRatings ?? [], c.TriggerTags ?? [], c.TriggerNameKeywords ?? [], c.WarningText, c.MaintainWebActivation);
+        c.TriggerRatings ?? [], c.TriggerTags ?? [], c.TriggerNameKeywords ?? [], c.WarningText, c.MaintainWebActivation, c.AllowUserOptOut);
 }

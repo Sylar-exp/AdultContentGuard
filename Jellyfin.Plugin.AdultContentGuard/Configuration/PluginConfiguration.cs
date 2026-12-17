@@ -21,6 +21,12 @@ public sealed class PluginConfiguration : BasePluginConfiguration
 
     public bool AskToRememberSeriesApproval { get; set; } = true;
 
+    /// <summary>Allow an account to explicitly skip all guard prompts.</summary>
+    public bool AllowUserOptOut { get; set; } = true;
+
+    /// <summary>Accounts that chose to skip all guard prompts, independent of series approvals.</summary>
+    public List<Guid> UsersWithGuardDisabled { get; set; } = [];
+
     /// <summary>Opt-in only: maintain the plugin web bootstrap at server startup.</summary>
     public bool MaintainWebActivation { get; set; } = false;
 
@@ -35,6 +41,8 @@ public sealed class PluginConfiguration : BasePluginConfiguration
         WarningText = WarningText,
         AskToRememberSeriesApproval = AskToRememberSeriesApproval,
         MaintainWebActivation = MaintainWebActivation,
+        AllowUserOptOut = AllowUserOptOut,
+        UsersWithGuardDisabled = (UsersWithGuardDisabled ?? []).ToList(),
         SeriesApprovals = (SeriesApprovals ?? []).Select(x => new SeriesApproval
         {
             UserId = x.UserId, SeriesId = x.SeriesId, ApprovedUtc = x.ApprovedUtc

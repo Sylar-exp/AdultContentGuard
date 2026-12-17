@@ -1,6 +1,6 @@
-# Jellyfin Adult Content Guard — 1.5.0.0
+# Jellyfin Adult Content Guard — 1.6.0.0
 
-Cumulative release of roadmap items 1.3–1.5, targeting **Jellyfin Server 12.4,
+Account-wide warning preference and cumulative approval management release targeting **Jellyfin Server 12.4,
 Jellyfin Web 12.4 and .NET 10**. Continues the prior project with the same
 plugin GUID `a0a4f982-1d2d-4f47-8e21-bc0e55b2a190` and the same configuration XML
 and per-user series approval records. New optional configuration fields default safely.
@@ -12,8 +12,13 @@ and per-user series approval records. New optional configuration fields default 
 - Shows a Yes/No warning and optional unchecked “Save approval for this series”
   checkbox. No cancels playback. Yes approves the attempt; checked saves a
   series-wide approval for this account. Movies have no series checkbox.
+- **Skip all future adult-content warnings for my account** is a second, unchecked
+  option for both movies and episodes. Checked + Yes remembers an account-wide
+  opt-out until the user turns warnings back on. It is independent of series
+  approvals; checking one option unchecks the other. No never saves either choice.
 - Personal Settings → Content approvals: list named/date-stamped approvals,
-  revoke individually or revoke all with confirmation.
+  revoke individually or revoke all with confirmation, and turn personal playback
+  warnings off or back on.
 - **Series More (three-dot) menu → Content approval:** view current state for
   the selected series, explicitly save or revoke approval without playing an episode.
 - **Dashboard → Adult Content Guard:** change detection ratings, tags, title
@@ -30,21 +35,38 @@ If the check fails, the established fail-open behavior allows playback;
 unsupported native/remote clients may bypass it. Admins can use Jellyfin's built-in
 parental controls separately for enforcement.
 
+## Updating through the existing GitHub repository
+
+For installations subscribed to the AdultContentGuard repository, select the new
+release in the catalog, install/update, and restart Jellyfin. Existing XML
+settings and series approvals are retained. All accounts begin with warnings
+enabled under the existing detection and series-approval rules. Existing
+startup repair refreshes the embedded script version; if startup repair is off,
+use **Activate / repair Web**, then reload clients. Static fallback installs must
+rerun the activation tool with the new source.
+
+For maintainers of Sylar-exp/AdultContentGuard, apply the supplied Git patch or
+copy the changed source files. Keep your existing .github/workflows/release.yml
+and live manifest.json; the supplied source archive deliberately excludes them.
+Commit/push the source, then create and push a new v1.6.0.0 tag to trigger your
+existing release workflow. Publish the workflow-generated ZIP and associated
+manifest checksum, not a separately rebuilt ZIP of the same version.
+
 ## Upgrade / install the compiled binary
 
 1. Stop Jellyfin. Back up the old plugin, Web files and the configuration XML.
 2. Move the old Adult Content Guard version's folder **outside** the plugins
    directory so only one version is scanned. Keep the existing
    `plugins/configurations/Jellyfin.Plugin.AdultContentGuard.xml`.
-3. Create `AdultContentGuard_1.5.0.0` in the active Jellyfin plugins directory.
+3. Create `AdultContentGuard_1.6.0.0` in the active Jellyfin plugins directory.
    Extract the binary release ZIP there, with the compiled DLL and meta.json
    directly inside. Do not copy server-owned DLLs or extract the source archive
    into plugins.
-4. Start Jellyfin. Confirm the plugin is Active, version 1.5.0.0.
+4. Start Jellyfin. Confirm the plugin is Active, version 1.6.0.0.
 5. In the Dashboard's Plugins sidebar, select **Adult Content Guard**.
 6. Click **Activate / repair Web**. The status should become “Active — embedded
    script”. Existing marked static activation from 1.1/1.2 migrates to a managed
-   relative `../AdultContentGuard/ClientScript?v=1.5.0` URL. No separate JavaScript
+   relative `../AdultContentGuard/ClientScript?v=1.6.0` URL. No separate JavaScript
    install, Python or Chrome extension is necessary on a writable Web installation.
 7. Optionally check **Apply or repair Web activation on server startup** and
    click **Save settings**. This defaults OFF; only enable it after checking the
@@ -53,11 +75,11 @@ parental controls separately for enforcement.
 8. Hard-refresh browsers. Force-close/reopen the official Jellyfin iOS app.
    If it still caches earlier Web content, disconnect/reconnect the server or
    clear the client's site data as appropriate. Verify in desktop console:
-   `AdultContentGuard.version` should return `"1.5.0"`.
+   `AdultContentGuard.version` should return `"1.6.0"`.
 
 The official iOS app uses the shared server-hosted Web interface; the prior
-1.1 playback flow was user-confirmed on iOS. The new interfaces need physical
-device testing. No proprietary client modification or public repository is required.
+1.1 playback flow was user-confirmed on iOS. The v1.6 interfaces need physical
+device testing. No proprietary client modification is required.
 
 ## Managing approvals
 
@@ -71,8 +93,19 @@ cards are not bound; future Jellyfin Web markup changes may require updating
 the narrowly scoped menu selectors.
 
 Personal **Settings → Content approvals** remains available below Playback.
-It is the place to revoke inaccessible/deleted series and clear all your
-approvals. No developer console or administration privileges are necessary.
+Under **Playback warnings**, check **Show adult-content warnings for my account**
+to re-enable the guard. Uncheck it to opt out without playing anything. Changes
+save immediately to the server for the authenticated account and follow it
+across clients. Existing series approvals are retained in either direction.
+To prompt for previously approved series, revoke those separately. Revoke all
+only removes series approvals, not the account-wide preference. No developer
+console or administration privileges are necessary.
+
+If the administrator turns off account-wide opt-outs, stored opt-outs are
+suspended and warnings resume under the existing series rules; the user can
+still clear their stored preference. Re-allowing opt-outs restores any stored
+opt-outs that were not cleared. Disabling the guard globally is a separate
+administrator setting.
 
 ## Administrator settings
 
@@ -82,6 +115,9 @@ Dashboard → Adult Content Guard:
 - **Allow users to save approval for a series** controls remembering/reusing
   approvals. Turning it off does not delete approvals; turning it back on
   restores their effect.
+- **Allow users to turn off all warnings for their account** (default ON)
+  permits the new personal opt-out. Turning it off suspends all stored opt-outs
+  without deleting them. No existing account opts out automatically.
 - **Content ratings** and **metadata tags**: exact, case-insensitive rules.
 - **Title keywords**: case-insensitive substring rules.
 - **Confirmation message**: plain text, up to 1000 characters.
@@ -171,20 +207,21 @@ opening tag (before app scripts), replacing any previous marked block:
 
 ```html
 <!-- AdultContentGuard:begin -->
-<script src="adult-content-guard.js?v=1.5.0"></script>
+<script src="adult-content-guard.js?v=1.6.0"></script>
 <!-- AdultContentGuard:end -->
 ```
 
 Ensure the existing config.json plugins array includes "AdultContentGuardWebPlugin"
 exactly once. Preserve other entries.
 
-### Roll back to 1.2
+### Roll back to 1.5
 
-Remove managed activation first (or remove its markers with the fallback).
-Stop Jellyfin. Move 1.5 outside the scanned plugin directory, restore the
-1.2 binary folder, and rerun the original 1.2 source activation script.
-Keep the configuration XML if you want to preserve approvals; 1.2 ignores the
-new maintenance field. Retain backups. Restart and reload clients.
+Back up configuration XML and Web files. Remove managed activation first (or
+remove its markers with the fallback). Stop Jellyfin. Move 1.6 outside the
+scanned plugin directory and restore the 1.5 binary folder. Existing series
+approvals are compatible; 1.5 ignores the new account preference fields and
+resaving settings with 1.5 may discard them. Retain a 1.6 XML backup.
+Restart, activate the 1.5 Web integration, and reload clients.
 
 ## Repository packaging and the repository-details error
 
@@ -196,12 +233,12 @@ sidebar entry for settings. To supply catalog metadata, you need a reachable
 HTTP(S) host for the final ZIP and a matching manifest. If other plugins show the
 same error too, check repository connectivity and server logs.
 
-Use your own GitHub Releases, Git server or private web host. **No host/repository
-has been created or published for you.** Once you know the final download URL,
+The existing GitHub Actions release workflow is the recommended path for this
+repository. For manual hosting or troubleshooting, once you know the final download URL,
 generate a manifest for the existing binary ZIP (the exact bytes matter):
 
 ```powershell
-py -3 tools/package.py --existing-zip "C:/path/to/AdultContentGuard-1.5.0.0.zip" --source-url "https://YOUR-HOST/releases/AdultContentGuard-1.5.0.0.zip" --owner "YOUR-NAME"
+py -3 tools/package.py --existing-zip "C:/path/to/AdultContentGuard-1.6.0.0.zip" --source-url "https://YOUR-HOST/releases/AdultContentGuard-1.6.0.0.zip" --owner "YOUR-NAME"
 ```
 
 Replace the examples with actual paths and a reachable URL. To merge into
@@ -235,13 +272,13 @@ dotnet build Jellyfin.Plugin.AdultContentGuard/Jellyfin.Plugin.AdultContentGuard
 py -3 tools/package.py
 ```
 
-The output is dist/AdultContentGuard-1.5.0.0.zip. Python 3.10+ is optional for
+The output is dist/AdultContentGuard-1.6.0.0.zip. Python 3.10+ is optional for
 packaging and the fallback activation tool; not required to compile or to use
 dashboard activation. Node is only for tests. Jellyfin server owns its runtime
 DLLs; the package excludes them.
 
 Source organization:
-- Api/ContentGuardController.cs: user-authenticated check and approval APIs.
+- Api/ContentGuardController.cs: user-authenticated check, approval and preference APIs.
 - Api/AdminController.cs: elevated-only settings and Web control endpoints.
 - Configuration/: XML schema and dashboard HTML/JS.
 - Web/WebActivation.cs: validated, backed-up Web patching.
@@ -277,5 +314,11 @@ unsupported monkey-patch of a webpack module. See TEST-RESULTS.md.
    updated values. Restore your settings if this was a test.
 6. Test the official iOS app and Chrome, including resume and auto-next.
    Native players, casting, SyncPlay and external players are not verified.
-7. Optional: test dashboard remove/repair while clients are idle, then enable
+7. Check the new account-wide option and choose No; it must not persist.
+   Choose it and press Yes; other flagged movies/series bypass the prompt.
+   Sign in to a second account; its warnings are unchanged. Re-enable in
+   Settings → Content approvals and verify the next unapproved flagged item asks.
+8. Disable account-wide opt-outs in Dashboard, verifying stored opt-outs are
+   suspended. Re-allow and verify preferences persist; clear as desired.
+9. Optional: test dashboard remove/repair while clients are idle, then enable
    startup repair and restart. Keep your Web backups for recovery.

@@ -5,13 +5,15 @@
 <div id="AdultContentGuardConfigPage" data-role="page" class="page type-interior">
   <div data-role="content"><div class="content-primary" style="max-width:760px">
     <h2>Adult Content Guard</h2>
-    <p>Version 1.5.0.0 · Playback confirmation and per-user series approvals.</p>
+    <p>Version 1.6.0.0 · Playback confirmation and per-user series approvals.</p>
     <form id="acgAdminForm">
       <fieldset id="acgAdminFields" disabled style="border:0;margin:0;padding:0">
         <h3>Playback and detection</h3>
         <p><label><input id="acgEnabled" type="checkbox"> Enable adult content confirmation</label></p>
         <p><label><input id="acgRemember" type="checkbox"> Allow users to save approval for a series</label></p>
         <p class="fieldDescription">Turning off remembered approvals does not delete them. They become usable again when re-enabled.</p>
+        <p><label><input id="acgAllowOptOut" type="checkbox"> Allow users to turn off all warnings for their account</label></p>
+        <p class="fieldDescription">When disabled, account-wide opt-outs are ignored; individual series approvals still work if enabled above. Stored account preferences are preserved.</p>
         <div class="inputContainer">
           <label for="acgRatings">Content ratings (one per line)</label>
           <textarea id="acgRatings" rows="4" style="display:block;width:100%;box-sizing:border-box;background:transparent;color:inherit;border:1px solid #888;border-radius:4px;padding:.65em;font:inherit"></textarea>
@@ -50,7 +52,7 @@
     </div>
     <div class="verticalSection">
       <h3>Personal approvals</h3>
-      <p>Each user can manage their own approvals in Settings → Content approvals or a series' More menu. The dashboard never displays or overwrites personal approval records.</p>
+      <p>Each user can turn warnings back on or manage their own series approvals in Settings → Content approvals. A series' More menu also offers series approval management. The dashboard never displays or overwrites personal approval records.</p>
       <p>This is an advisory playback warning, not parental-control enforcement. Unavailable APIs and unsupported clients may bypass it.</p>
     </div>
   </div></div>
@@ -108,6 +110,7 @@
         function populate(s) {
             $('acgEnabled').checked = s.enabled;
             $('acgRemember').checked = s.askToRememberSeriesApproval;
+            $('acgAllowOptOut').checked = s.allowUserOptOut;
             $('acgRatings').value = (s.triggerRatings || []).join('\n');
             $('acgTags').value = (s.triggerTags || []).join('\n');
             $('acgKeywords').value = (s.triggerNameKeywords || []).join('\n');
@@ -139,6 +142,7 @@
             if (busy || !loaded) return;
             const body = {
                 enabled: $('acgEnabled').checked, askToRememberSeriesApproval: $('acgRemember').checked,
+                allowUserOptOut: $('acgAllowOptOut').checked,
                 triggerRatings: lines('acgRatings'), triggerTags: lines('acgTags'),
                 triggerNameKeywords: lines('acgKeywords'), warningText: $('acgWarning').value,
                 maintainWebActivation: $('acgMaintain').checked

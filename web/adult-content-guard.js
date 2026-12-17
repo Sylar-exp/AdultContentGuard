@@ -1,4 +1,4 @@
-/* Adult Content Guard 1.5 — Jellyfin Web 12.4 PreplayIntercept.
+/* Adult Content Guard 1.6 — Jellyfin Web 12.4 PreplayIntercept.
    Loaded synchronously by index.html before the app. The config.json plugins list
    names the window factory below. Playback uses the native interceptor; approval management adds a settings entry. */
 (function (root) {
@@ -54,6 +54,11 @@
         return button;
     }
 
+    function validPreference(value) {
+        return value && ['skipAllWarnings', 'canSkipAllWarnings', 'guardEnabled', 'effectiveGuardEnabled']
+            .every(key => typeof value[key] === 'boolean');
+    }
+
     function openApprovalManager(deps) {
         // Do not stack management dialogs or open one over a playback-warning modal.
         if (document.querySelector('.acg-overlay')) return;
@@ -80,6 +85,30 @@
         header.append(heading, closeButton);
         const summary = document.createElement('p');
         summary.textContent = 'Manage series you have approved for your account.';
+        const preferencePanel = document.createElement('div');
+        preferencePanel.className = 'acg-preference-panel';
+        const prefHeading = document.createElement('h3');
+        prefHeading.textContent = 'Playback warnings';
+        const prefLabel = document.createElement('label');
+        prefLabel.className = 'acg-remember';
+        const prefToggle = document.createElement('input');
+        prefToggle.type = 'checkbox';
+        prefToggle.id = 'acg-show-warnings';
+        prefToggle.checked = true;
+        prefToggle.disabled = true;
+        prefToggle.setAttribute('aria-describedby', 'acg-preference-status acg-preference-note');
+        prefLabel.append(prefToggle, document.createTextNode('Show adult-content warnings for my account'));
+        const prefStatus = document.createElement('p');
+        prefStatus.id = 'acg-preference-status';
+        prefStatus.className = 'acg-preference-status';
+        prefStatus.setAttribute('role', 'status');
+        prefStatus.setAttribute('aria-live', 'polite');
+        prefStatus.textContent = 'Loading warning preference…';
+        const prefNote = document.createElement('p');
+        prefNote.id = 'acg-preference-note';
+        prefNote.className = 'acg-preference-note';
+        prefNote.textContent = 'Changes save immediately for your account on every compatible device. Individual series approvals are kept.';
+        preferencePanel.append(prefHeading, prefLabel, prefStatus, prefNote);
         const status = document.createElement('p');
         status.className = 'acg-manager-status';
         status.setAttribute('role', 'status');
@@ -90,7 +119,7 @@
         confirmPanel.className = 'acg-confirm-panel';
         confirmPanel.hidden = true;
         const confirmationText = document.createElement('p');
-        confirmationText.textContent = 'Revoke every saved series approval for your account? Future flagged playback will ask again.';
+        confirmationText.textContent = 'Revoke every saved series approval for your account? This does not change your account-wide warning preference.';
         const confirmActions = document.createElement('div');
         confirmActions.className = 'acg-actions';
         const cancelAll = makeButton('Cancel');
@@ -102,7 +131,7 @@
         const reload = makeButton('Refresh');
         const all = makeButton('Revoke all approvals', 'acg-danger');
         footer.append(reload, all);
-        dialog.append(header, summary, status, list, confirmPanel, footer);
+        dialog.append(header, preferencePanel, summary, status, list, confirmPanel, footer);
         overlay.append(dialog);
         document.body.append(overlay);
 
@@ -111,6 +140,8 @@
         let busy = false;
         let closed = false;
         let confirmingAll = false;
+        let preference = null;
+        let preferenceBusy = false;
 
         const close = () => {
             if (closed) return;
@@ -124,7 +155,7 @@
             if (event.key === 'Escape') {
                 event.preventDefault(); event.stopImmediatePropagation(); close();
             } else if (event.key === 'Tab') {
-                const controls = [...dialog.querySelectorAll('button:not([disabled])')]
+                const controls = [...dialog.querySelectorAll('button:not([disabled]), input:not([disabled])')]
                     .filter(button => !button.closest('[hidden]'));
                 const index = controls.indexOf(document.activeElement);
                 if (event.shiftKey && index <= 0) {
@@ -150,6 +181,81 @@
             if (!sessionValid()) throw new Error('Account changed');
             return result;
         };
+        function preferenceMessage() {
+            if (!preference) return '';
+            if (!preference.guardEnabled)
+                return 'The guard is disabled server-wide by your administrator.';
+            if (preference.skipAllWarnings && preference.effectiveGuardEnabled)
+                return 'Warnings are on because the administrator disallows account-wide opt-out. You can clear your saved opt-out.';
+            if (preference.skipAllWarnings)
+                return 'All warnings are off for your account. Check this box to turn them back on.';
+            if (!preference.canSkipAllWarnings)
+                return 'Warnings are on. Your administrator does not allow account-wide opt-out.';
+            return 'Warnings are on; saved series approvals still apply.';
+        }
+        function renderPreference() {
+            if (!sessionValid()) return;
+            // An unknown or failed read is not shown as a saved disabled preference.
+            prefToggle.indeterminate = !preference;
+            prefToggle.checked = preference ? !preference.skipAllWarnings : true;
+            prefToggle.disabled = busy || confirmingAll || preferenceBusy || !preference ||
+                (!preference.skipAllWarnings && !preference.canSkipAllWarnings);
+            reload.disabled = busy || confirmingAll || preferenceBusy;
+        }
+        function setPreferenceStatus(message, error = false) {
+            if (closed) return;
+            prefStatus.textContent = message;
+            prefStatus.classList.toggle('acg-error', error);
+        }
+        async function loadPreference() {
+            if (preferenceBusy || !sessionValid()) return;
+            preferenceBusy = true;
+            preference = null;
+            setPreferenceStatus('Loading warning preference…');
+            renderPreference();
+            try {
+                const value = await scopedRequest('Preference');
+                if (!validPreference(value)) throw new Error('Invalid warning preference');
+                preference = value;
+                setPreferenceStatus(preferenceMessage());
+            } catch (error) {
+                setPreferenceStatus('Could not load warning preference. Use Refresh to retry. (' + error.message + ')', true);
+            } finally {
+                preferenceBusy = false;
+                renderPreference();
+            }
+        }
+        prefToggle.addEventListener('change', async () => {
+            if (!sessionValid()) return;
+            if (busy || confirmingAll || preferenceBusy || !preference) {
+                renderPreference();
+                return;
+            }
+            const desired = !prefToggle.checked;
+            if (desired && !preference.canSkipAllWarnings) {
+                renderPreference();
+                return;
+            }
+            preferenceBusy = true;
+            setPreferenceStatus('Saving warning preference…');
+            renderPreference();
+            try {
+                const value = await scopedRequest('Preference', {
+                    method: 'PUT', body: JSON.stringify({ skipAllWarnings: desired })
+                });
+                if (!validPreference(value) || value.skipAllWarnings !== desired)
+                    throw new Error('Unexpected preference response');
+                preference = value;
+                setPreferenceStatus(preferenceMessage());
+            } catch (error) {
+                // A timeout may have reached the server; require a fresh read before retrying.
+                preference = null;
+                setPreferenceStatus('Could not confirm the change. Refresh to verify. (' + error.message + ')', true);
+            } finally {
+                preferenceBusy = false;
+                renderPreference();
+            }
+        });
         function dateLabel(value) {
             if (!value) return '';
             const date = new Date(value);
@@ -187,7 +293,7 @@
                 row.append(info, revoke);
                 list.append(row);
             }
-            reload.disabled = busy || confirmingAll;
+            renderPreference();
             all.disabled = busy || confirmingAll || !rows.length;
             confirmAll.disabled = busy;
             cancelAll.disabled = busy;
@@ -214,6 +320,7 @@
             busy = true;
             setStatus('Loading saved approvals…');
             render();
+            void loadPreference();
             try {
                 const result = await scopedRequest('Approval/Details');
                 if (!Array.isArray(result) || result.some(entry => !entry || typeof entry.seriesId !== 'string'))
@@ -508,7 +615,7 @@
                 if (normalId(result?.seriesId) !== normalId(seriesId) || result.saved !== desired)
                     throw new Error('Unexpected approval response');
                 state.approved = desired;
-                render(desired ? 'Approval saved.' : 'Approval revoked. Future flagged playback will ask again.');
+                render(desired ? 'Approval saved.' : 'Approval revoked. Future flagged playback will ask again when your guard is enabled.');
             } catch (error) {
                 // Uncertain result: require a fresh read before another write.
                 state = undefined;
@@ -560,10 +667,29 @@
                 label.className = 'acg-remember';
                 remember = document.createElement('input');
                 remember.type = 'checkbox';
+                remember.id = 'acg-remember-series';
                 label.append(remember, document.createTextNode(
                     'Save approval for this series' + (seriesName ? ' (' + seriesName + ')' : '') +
                     ' — skip future warnings for my account.'));
                 dialog.append(label);
+            }
+            let skipAll = null;
+            if (check.canSkipAllWarnings === true) {
+                const label = document.createElement('label');
+                label.className = 'acg-remember acg-all-warnings';
+                skipAll = document.createElement('input');
+                skipAll.type = 'checkbox';
+                skipAll.id = 'acg-skip-all-warnings';
+                const wording = document.createElement('span');
+                wording.append(document.createTextNode('Skip all future adult-content warnings for my account'));
+                const detail = document.createElement('small');
+                detail.textContent = 'All movies and shows. Turn warnings back on in Settings → Content approvals.';
+                wording.append(detail);
+                label.append(skipAll, wording);
+                dialog.append(label);
+                // Choices are mutually exclusive: all content or only this series.
+                skipAll.addEventListener('change', () => { if (skipAll.checked && remember) remember.checked = false; });
+                remember?.addEventListener('change', () => { if (remember.checked) skipAll.checked = false; });
             }
             const actions = document.createElement('div');
             actions.className = 'acg-actions';
@@ -587,13 +713,14 @@
                 document.removeEventListener('keydown', keydown, true);
                 overlay.remove();
                 if (previousFocus && previousFocus.isConnected) previousFocus.focus();
-                resolve({ accepted, remember: accepted && Boolean(remember?.checked) });
+                resolve({ accepted, remember: accepted && !skipAll?.checked && Boolean(remember?.checked),
+                    skipAll: accepted && Boolean(skipAll?.checked) });
             };
             const keydown = event => {
                 if (event.key === 'Escape') {
                     event.preventDefault(); event.stopImmediatePropagation(); finish(false);
                 } else if (event.key === 'Tab') {
-                    const controls = [remember, no, yes].filter(Boolean);
+                    const controls = [remember, skipAll, no, yes].filter(Boolean);
                     const index = controls.indexOf(document.activeElement);
                     if (event.shiftKey && index <= 0) {
                         event.preventDefault(); controls.at(-1).focus();
@@ -627,6 +754,14 @@
           .acg-dialog ul{padding-left:24px}
           .acg-remember{display:flex;gap:10px;align-items:flex-start;padding:14px 0;line-height:1.4}
           .acg-remember input{flex-shrink:0;width:22px;height:22px;margin:0}
+          .acg-all-warnings{border-top:1px solid #484848}
+          .acg-all-warnings small{display:block;color:#c7c7c7;padding-top:5px;font-size:.88em}
+          .acg-preference-panel{border:1px solid #555;border-radius:8px;padding:12px;margin:0 0 16px}
+          .acg-preference-panel h3{font-size:1.08em;margin:0}
+          .acg-preference-panel .acg-remember{padding:10px 0}
+          .acg-preference-panel .acg-preference-status{color:#d9d9d9;font-size:.92em;margin:0 0 8px;overflow-wrap:anywhere}
+          .acg-preference-panel .acg-preference-status.acg-error{color:#ffb2ad}
+          .acg-preference-panel .acg-preference-note{color:#bcbcbc;font-size:.86em;margin:0}
           .acg-actions{display:flex;justify-content:flex-end;gap:12px;flex-wrap:wrap;margin-top:16px}
           .acg-actions button{padding:12px 20px;min-height:44px;background:#555;color:white;border:0;border-radius:7px;font:inherit;cursor:pointer}
           .acg-actions .acg-yes{background:#167ab5}
@@ -667,8 +802,11 @@
             this.pending = false;
             addStyle();
             root.AdultContentGuard = {
-                version: '1.5.0',
+                version: '1.6.0',
                 registered: true,
+                async getPreference() {
+                    return request(deps.ServerConnections.currentApiClient(), 'Preference');
+                },
                 async listApprovals() {
                     return request(deps.ServerConnections.currentApiClient(), 'Approval');
                 },
@@ -693,7 +831,7 @@
             };
             installSettingsEntry(deps);
             installSeriesMenu(deps);
-            console.info('[Adult Content Guard] 1.5 registered');
+            console.info('[Adult Content Guard] 1.6 registered');
         }
 
         async intercept(options) {
@@ -707,7 +845,9 @@
             this.pending = true;
             const playbackToken = client.accessToken();
             const playbackUser = client.getCurrentUserId?.();
-            const identityChanged = () => client.accessToken() !== playbackToken || client.getCurrentUserId?.() !== playbackUser;
+            const uiSession = currentSession(this.deps);
+            const identityChanged = () => client.accessToken() !== playbackToken ||
+                client.getCurrentUserId?.() !== playbackUser || (uiSession && !sameSession(this.deps, uiSession));
             try {
                 let check;
                 try {
@@ -726,7 +866,19 @@
                 const decision = await showDialog(check, item.SeriesName);
                 if (identityChanged()) throw new Error('Adult Content Guard: account changed');
                 if (!decision.accepted) throw new Error('Adult Content Guard: playback declined');
-                if (decision.remember) {
+                if (decision.skipAll) {
+                    try {
+                        const state = await request(client, 'Preference', {
+                            method: 'PUT', body: JSON.stringify({ skipAllWarnings: true })
+                        });
+                        if (!validPreference(state) || state.skipAllWarnings !== true || state.effectiveGuardEnabled !== false)
+                            throw new Error('Unexpected preference response');
+                    } catch (error) {
+                        console.error('[Adult Content Guard] Could not save warning preference', error);
+                        try { this.deps.toast?.('Could not save the account-wide preference. This playback is allowed; check Settings to verify.'); }
+                        catch (toastError) { console.warn('[Adult Content Guard] Toast unavailable', toastError); }
+                    }
+                } else if (decision.remember) {
                     try {
                         await request(client, 'Approval', {
                             method: 'POST',
@@ -738,6 +890,7 @@
                         catch (toastError) { console.warn('[Adult Content Guard] Toast unavailable', toastError); }
                     }
                 }
+                if (identityChanged()) throw new Error('Adult Content Guard: account changed');
             } finally {
                 this.pending = false;
             }
